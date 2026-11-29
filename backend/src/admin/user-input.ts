@@ -7,6 +7,8 @@
  * the same length instead of carrying their own copy of the number). `tests/user-input.test.ts` reads the migration and fails if they differ.
  */
 
+import { z } from 'zod';
+
 export const USER_LIMITS = {
   /** RFC 5321: a mailbox address is at most 254 characters. */
   email: 254,
@@ -20,6 +22,15 @@ export interface FieldProblem {
 }
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * THE rule for "this address can sign in". The sign-in form (interactions/schemas.ts LoginBodySchema), DMS (user create) and GMS (the internal session API SSO
+ * calls on every GMS launch) all use zod's `.email()`, which is stricter than EMAIL_SHAPE and than the table CHECK: it refuses `first..last@x.com`, `.lead@x.com`,
+ * `user@x.c`, `user@-x.com`, `user@x..com`, non-ASCII, `user@[10.0.0.1]`. An account created with such an address (the shape check let all of them through) existed
+ * and could never sign in: "Enter a valid email address" at the form, or a 400 when it launched GMS. Creation now uses the SAME rule as the form, so every address the
+ * console accepts is one the whole platform accepts. (The table CHECK stays the loose structural backstop: SQL cannot express this rule.)
+ */
+export const SIGN_IN_EMAIL = z.string().email();
 // eslint-disable-next-line no-control-regex -- the point is to refuse control characters (NUL cannot be stored at all)
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -36,7 +47,7 @@ export function identityProblems(input: { email: string; givenName: string; fami
     problems.push({ field: 'email', message: 'Enter an email address.' });
   } else if (input.email.length > USER_LIMITS.email) {
     problems.push({ field: 'email', message: `The email address can be at most ${USER_LIMITS.email} characters.` });
-  } else if (!EMAIL_SHAPE.test(input.email) || CONTROL_CHARACTERS.test(input.email)) {
+  } else if (!EMAIL_SHAPE.test(input.email) || CONTROL_CHARACTERS.test(input.email) || !SIGN_IN_EMAIL.safeParse(input.email).success) {
     problems.push({ field: 'email', message: 'Enter a valid email address, such as person@examplecorp.com.' });
   }
   for (const [field, label, value] of [

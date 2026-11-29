@@ -152,7 +152,7 @@ function hotp(secret: Buffer, counter: number): string {
  * seconds, and with no record of which counter was consumed the same code could
  * be submitted repeatedly inside that window. Callers must compare the returned
  * counter against the account's stored `totp_last_counter` and reject anything
- * at or below it — see recordMfaAttempt() in local-users.ts, which persists the
+ * at or below it — see recordMfaSuccess() and claimMfaAttempt() in local-users.ts, which persists the
  * new high-water mark in the same statement that clears the failure counter.
  *
  * Iterates the whole window even after a match so the work done is independent

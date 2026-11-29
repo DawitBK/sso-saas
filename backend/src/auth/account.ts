@@ -18,11 +18,12 @@ import { authenticateAD, isAdEnabled } from './ldap.service.js';
 import { AdAccountCollisionError, authenticateLocal, getLocalUserById, upsertAdUser, type LocalUser } from './local-users.js';
 import { logger } from '../logging/logger.js';
 import {
+  APP_ROLES_CLAIM,
   EDAMS_ROLES_CLAIM,
   GMS_ROLES_CLAIM,
+  resolveAppRoles,
   resolveClientRoleClaims,
 } from './client-role-claims.js';
-import { APP_ROLES_CLAIM, appRolesFor } from './app-roles.js';
 
 // idp_login_events is the only signal shared by both auth paths — the local
 // store has its own column-based lockout (auth/local-users.ts), but AD binds
@@ -78,7 +79,7 @@ const IP_LOCKOUT_THRESHOLD = 50;
  * qualifying row, pushing the 15-minute window forward forever — a lockout that
  * can never expire while anyone keeps trying it.
  */
-const SELF_INFLICTED_REASONS = "('locked', 'locked_ip', 'account_conflict', 'mfa_unavailable')";
+const SELF_INFLICTED_REASONS = "('locked', 'locked_ip', 'account_conflict', 'mfa_unavailable', 'mfa_required')";
 
 interface FailureStats {
   /** Failures for this email, from anywhere. */
@@ -220,13 +221,16 @@ export type AuthResult =
         | 'account_conflict';
     };
 
-async function claimsFor(user: LocalUser, clientId?: string): Promise<AccountClaims> {
+/**
+ * `appRolesClientId` is set ONLY when the request is for a client whose registered scope includes `app_roles`. For every other
+ * request (edams, gms, portal, MOS, the session loader, anything with no client) it is undefined and no extra query is made, so those
+ * flows are exactly what they were before the claim existed.
+ */
+async function claimsFor(user: LocalUser, appRolesClientId?: string): Promise<AccountClaims> {
   const name = [user.givenName, user.familyName].filter(Boolean).join(' ').trim();
   const roleClaims = await resolveClientRoleClaims(user.email, user.groups);
   const edamsRoles = roleClaims[EDAMS_ROLES_CLAIM];
-  // The roles this person holds in the application that is asking, when that application is managed from the console
-  // (auth/app-roles.ts). Left out for every other client, so no application sees another's roles.
-  const appRoles = clientId ? await appRolesFor(user.email, clientId) : undefined;
+  const appRoles = appRolesClientId ? await resolveAppRoles(appRolesClientId, user.email, user.groups) : null;
   return {
     sub: user.id,
     email: user.email,
@@ -242,18 +246,27 @@ async function claimsFor(user: LocalUser, clientId?: string): Promise<AccountCla
     // fabricated EMPLOYEE default here silently demoted real users whenever
     // DMS's internal API blipped. Absence lets DMS's own fallback chain run.
     ...(edamsRoles ? { [EDAMS_ROLES_CLAIM]: edamsRoles } : {}),
+    // The roles in ONE application, for the client this token is for. Omitted (never defaulted) when there is no such client or the
+    // lookup failed; an empty array is a real answer ("no role here").
     ...(appRoles ? { [APP_ROLES_CLAIM]: appRoles } : {}),
   };
 }
 
-function toAccount(user: LocalUser, clientId?: string): Account {
+function toAccount(user: LocalUser, appRolesClientId?: string): Account {
   return {
     accountId: user.id,
     // oidc-provider calls this to populate id_token / userinfo per requested scope.
     async claims(): Promise<AccountClaims> {
-      return claimsFor(user, clientId);
+      return claimsFor(user, appRolesClientId);
     },
   };
+}
+
+/** The client id to build `app_roles` for, or undefined: only when this request is for a client that is registered with the scope. */
+function appRolesClientIdOf(ctx: { oidc?: { client?: { clientId?: string; scope?: string } } } | undefined): string | undefined {
+  const client = ctx?.oidc?.client;
+  if (!client?.clientId || typeof client.scope !== 'string') return undefined;
+  return client.scope.split(' ').includes('app_roles') ? client.clientId : undefined;
 }
 
 /**
@@ -342,7 +355,5 @@ export async function authenticateUser(email: string, password: string, ip = '')
 export const findAccount: FindAccount = async (ctx, id) => {
   const user = await getLocalUserById(id);
   if (!user || !user.isActive) return undefined;
-  // The client that is asking (token and userinfo requests carry it); absent during the sign-in screens, where no claims are built.
-  const clientId = (ctx as { oidc?: { client?: { clientId?: string } } } | undefined)?.oidc?.client?.clientId;
-  return toAccount(user, clientId);
+  return toAccount(user, appRolesClientIdOf(ctx as Parameters<typeof appRolesClientIdOf>[0]));
 };

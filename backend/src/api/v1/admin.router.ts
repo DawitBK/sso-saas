@@ -24,12 +24,11 @@ import {
 import crypto from "node:crypto";
 import { sendOk, sendError } from "./platform.router.js";
 import { requireAdminJson } from "../../admin/requireAdmin.js";
+import { cookieValues } from "../../http/cookies.js";
 import type { PortalSession } from "../../portal/session.js";
 import { runAuditChainCheck } from "../../ops/auditChain.js";
 import { PASSWORD_MAX_LENGTH, newPasswordProblem } from "../../auth/password-policy.js";
 import { USER_LIMITS, identityProblems, parseOfficeId } from "../../admin/user-input.js";
-import { applyAppRoles, parseAppRolesInput } from "../../admin/app-access.js";
-import { appAccessOf, isRoleManagedClient, managedCatalog, managedClientIds } from "../../auth/app-roles.js";
 import { closeRequestsForUser } from "../../auth/reset-requests.js";
 import { IDP_CONFIG } from "../../config.js";
 import { pool } from "../../db/pool.js";
@@ -176,20 +175,6 @@ export function respondDmsFailure(res: Response, err: unknown): boolean {
   const status = [404, 409, 422].includes(err.status) ? err.status : err.status === 503 ? 503 : 502;
   sendError(res, status, err.code || "ERR-DMS", err.message);
   return true;
-}
-
-/** Extract all cookie values for a given name */
-function cookieValues(req: Request, name: string): string[] {
-  const h = req.headers.cookie;
-  if (!h) return [];
-  const out: string[] = [];
-  for (const part of h.split(";")) {
-    const i = part.indexOf("=");
-    if (i !== -1 && part.slice(0, i).trim() === name) {
-      out.push(decodeURIComponent(part.slice(i + 1).trim()));
-    }
-  }
-  return out;
 }
 
 // requireAdmin (session lookup, admin-group check, logout-CSRF cookie) now
@@ -479,9 +464,6 @@ export function adminApiRouter(): Router {
           personalDn,
           entitledApps: entitledRows.map((r) => r.relying_party),
           appCatalog: APPS,
-          // The applications managed from the console (a role catalog each) and the roles this person holds in them; none = no access.
-          managedApps: await managedCatalog(),
-          appRoles: await appAccessOf(user.email),
           groups: groups
             .map((g) => g.group_dn)
             .filter((dn) => dn !== personalDn),
@@ -886,44 +868,6 @@ export function adminApiRouter(): Router {
         sendOk(res, { ok: true });
       } catch (err) {
         if (!respondDmsFailure(res, err)) next(err);
-      }
-    },
-  );
-
-  /**
-   * POST /api/v1/admin/users/:id/app-roles
-   * The roles this person holds in the applications managed from the console (auth/app-roles.ts): { app_roles: { "<client id>": ["role", ...] } }.
-   * An application left out of the body is left alone; an empty list takes the person's access to it away. Independent of DMS and GMS, so it
-   * works while either of them cannot be read.
-   */
-  router.post(
-    "/users/:id/app-roles",
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        if (!validateAdminApiCsrf(req)) {
-          sendError(res, 403, "ERR-INVALID-CSRF", "Invalid form submission — please retry.");
-          return;
-        }
-        const session = (req as any).adminSession as PortalSession;
-        const userId = String(req.params.id);
-        if (userId === session.accountId) {
-          sendError(res, 403, "ERR-SELF-SERVICE", "You cannot change your own application access — ask another admin.");
-          return;
-        }
-        const { rows } = await pool.query<{ email: string }>("SELECT email FROM idp_users WHERE id = $1", [userId]);
-        if (!rows[0]) {
-          sendError(res, 404, "ERR-USER-NOT-FOUND", "User not found");
-          return;
-        }
-        const parsed = await parseAppRolesInput(req.body.app_roles);
-        if (!parsed.ok) {
-          sendError(res, 400, "ERR-VALIDATION-FAILED", parsed.message, [{ field: "app_roles", message: parsed.message }]);
-          return;
-        }
-        const changed = await applyAppRoles(req, session.email, { accountId: userId, email: rows[0].email }, parsed.value);
-        sendOk(res, { ok: true, changed });
-      } catch (err) {
-        next(err);
       }
     },
   );
@@ -1410,7 +1354,7 @@ export function adminApiRouter(): Router {
           return;
         }
 
-        const [{ rows: members }, { rows: entRows }, accessState, catalog, managedIds] =
+        const [{ rows: members }, { rows: entRows }, accessState, catalog] =
           await Promise.all([
             pool.query<{ id: string; email: string }>(
               "SELECT u.id, u.email FROM idp_user_groups g JOIN idp_users u ON u.id = g.user_id WHERE g.group_dn = $1 AND NOT u.is_platform_admin ORDER BY u.email",
@@ -1422,16 +1366,13 @@ export function adminApiRouter(): Router {
             ),
             getAccess(dn, undefined, rid(res)),
             roleCatalog(),
-            managedClientIds(),
           ]);
 
         sendOk(res, {
           dn,
           members,
           entitled: [...entRows.map((r) => r.relying_party)],
-          // `managed`: an application whose access is set per person (auth/app-roles.ts); a group entitlement has no effect on it, so the page
-          // shows it as such instead of offering a tick that does nothing.
-          apps: APPS.map((a) => ({ ...a, managed: managedIds.has(a.rp) })),
+          apps: APPS,
           // Roles this group currently asserts (0, 1 or many) vs. the full
           // catalog of role names the multi-select picker offers.
           selectedDmsRoles: accessState.dmsRoles,
@@ -1776,8 +1717,7 @@ export function adminApiRouter(): Router {
           return;
         }
         const users = await usersEntitledToClient(clientId);
-        // `managed`: the application is opened by holding one of its roles (set on each person's page), not by a group.
-        sendOk(res, { clientId, name: client.name, managed: await isRoleManagedClient(clientId), users });
+        sendOk(res, { clientId, name: client.name, users });
       } catch (err) {
         next(err);
       }
@@ -2066,20 +2006,22 @@ export function adminApiRouter(): Router {
 
   /**
    * GET /api/v1/admin/role-catalog
-   * Get available roles for DMS, GMS and every other application managed from the console
+   * Get available roles for DMS/GMS
    */
   router.get(
     "/role-catalog",
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const { dmsRoles, gmsRoles, gmsOfficeScopedRoles, appRoles } = await roleCatalog();
+        const [dmsRoles, gmsRoles, gmsOfficeScopedRoles] = await Promise.all([
+          listDmsRoleNames(),
+          listGmsRoleNames(),
+          listGmsOfficeScopedRoleNames(),
+        ]);
 
         sendOk(res, {
           dmsRoles,
           gmsRoles,
           gmsOfficeScopedRoles,
-          // The roles of every other application managed from the console, one entry per application (the Users list's role filter).
-          appRoles,
           dmsConnected: Boolean(IDP_CONFIG.dmsInternalApiKey),
           // Whether the create-user form offers "IdP administrator" (the platform administrator's call alone).
           canGrantIdpAdmin: await isPlatformAdminSession((req as any).adminSession as PortalSession),

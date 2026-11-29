@@ -5,7 +5,8 @@
  */
 
 import type { ClientMetadata } from 'oidc-provider';
-import { DEV_DEFAULT_CLIENT_SECRETS, IDP_CONFIG } from '../config.js';
+import { DEV_DEFAULT_CLIENT_SECRETS, IDP_CONFIG, PRODUCT_CLIENT_ROLES } from '../config.js';
+import { PRODUCT_CLIENT_LEGACY_SCOPE, PRODUCT_CLIENT_SCOPE } from './product-clients.js';
 import { pool } from '../db/pool.js';
 import { logger } from '../logging/logger.js';
 
@@ -74,6 +75,18 @@ export async function seedClients(): Promise<void> {
       );
     }
 
+    /**
+     * A product client registered before `app_roles` existed holds exactly the legacy scope. That scope is a code-level statement, not an
+     * admin edit, so it is upgraded when (and only when) it is still exactly the old value; a scope an operator narrowed or widened is left alone.
+     */
+    if (c.scope === PRODUCT_CLIENT_SCOPE) {
+      await pool.query(
+        `UPDATE idp_clients SET scope = $2, updated_at = NOW()
+          WHERE client_id = $1 AND scope = $3`,
+        [c.client_id, PRODUCT_CLIENT_SCOPE, PRODUCT_CLIENT_LEGACY_SCOPE],
+      );
+    }
+
     // Say so when the stored addresses are not the configured ones (see the note above).
     const { rows } = await pool.query<{ redirect_uris: string[]; post_logout_redirect_uris: string[] | null }>(
       'SELECT redirect_uris, post_logout_redirect_uris FROM idp_clients WHERE client_id = $1',
@@ -101,6 +114,25 @@ export async function seedClients(): Promise<void> {
   }
 }
 
+/**
+ * The roles a product client declares in PRODUCT_CLIENTS_JSON go into the catalogue (idp_client_roles), add-only: a role already there is
+ * never changed or removed, so a name or order edited in the database, and every grant that references a role, survive a restart.
+ */
+export async function seedProductRoles(): Promise<void> {
+  for (const client of PRODUCT_CLIENT_ROLES) {
+    let order = 10;
+    for (const role of client.roles) {
+      await pool.query(
+        `INSERT INTO idp_client_roles (client_id, role_name, display_name, office_scoped, sort_order)
+         VALUES ($1, $2, $3, FALSE, $4)
+         ON CONFLICT (client_id, role_name) DO NOTHING`,
+        [client.client_id, role.name, role.label, order],
+      );
+      order += 10;
+    }
+  }
+}
+
 interface ClientRow {
   client_id: string;
   client_secret: string;
@@ -108,10 +140,22 @@ interface ClientRow {
   post_logout_redirect_uris: string[];
   grant_types: string[];
   scope: string | null;
+  kind: string;
 }
 
 /** One idp_clients row in the shape oidc-provider expects. */
 function toMetadata(r: ClientRow): ClientMetadata {
+  // A service client (machine identity, oidc/service-identity.ts): no redirect addresses, no browser flow, only the client_credentials grant.
+  if (r.kind === 'service') {
+    return {
+      client_id: r.client_id,
+      client_secret: r.client_secret,
+      redirect_uris: [],
+      grant_types: ['client_credentials'],
+      response_types: [],
+      token_endpoint_auth_method: SUPPORTED_TOKEN_AUTH_METHOD,
+    };
+  }
   return {
     client_id: r.client_id,
     client_secret: r.client_secret,
@@ -129,7 +173,12 @@ function toMetadata(r: ClientRow): ClientMetadata {
   };
 }
 
-const SERVED_COLUMNS = 'client_id, client_secret, redirect_uris, post_logout_redirect_uris, grant_types, scope';
+const SERVED_COLUMNS = 'client_id, client_secret, redirect_uris, post_logout_redirect_uris, grant_types, scope, kind';
+
+/** The ids this deployment serves: the seeded user clients and the seeded service clients. */
+function servedIds(): string[] {
+  return [...IDP_CONFIG.clientSeed.map((c) => c.client_id), ...IDP_CONFIG.serviceSeed.map((c) => c.client_id)];
+}
 
 /**
  * Load active clients in the shape oidc-provider expects.
@@ -139,7 +188,7 @@ const SERVED_COLUMNS = 'client_id, client_secret, redirect_uris, post_logout_red
 export async function loadClients(): Promise<ClientMetadata[]> {
   const { rows } = await pool.query<ClientRow>(
     `SELECT ${SERVED_COLUMNS} FROM idp_clients WHERE is_active = TRUE AND client_id = ANY($1::text[])`,
-    [IDP_CONFIG.clientSeed.map((c) => c.client_id)],
+    [servedIds()],
   );
   return rows.map(toMetadata);
 }
@@ -153,7 +202,7 @@ export async function loadClients(): Promise<ClientMetadata[]> {
  * the very next sign-in. Same rule as loadClients: seeded, active clients only.
  */
 export async function findClientMetadata(clientId: string): Promise<ClientMetadata | undefined> {
-  if (!IDP_CONFIG.clientSeed.some((c) => c.client_id === clientId)) return undefined;
+  if (!servedIds().includes(clientId)) return undefined;
   const { rows } = await pool.query<ClientRow>(`SELECT ${SERVED_COLUMNS} FROM idp_clients WHERE client_id = $1 AND is_active = TRUE`, [clientId]);
   return rows[0] ? toMetadata(rows[0]) : undefined;
 }

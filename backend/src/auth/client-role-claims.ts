@@ -125,3 +125,37 @@ export async function resolveClientRoleClaims(email: string, groups: string[]): 
     [EDAMS_ROLES_CLAIM]: edamsRoles,
   };
 }
+
+/** The generic per-application role claim (KUP book 7.9). Same namespaced style as the two above, owned by the IdP itself. */
+export const APP_ROLES_CLAIM = 'https://idp.examplecorp.com/app_roles';
+
+/**
+ * The roles one person holds in ONE application, for the `app_roles` claim.
+ *
+ *   1. explicit per-user grants (idp_client_user_roles), the most specific;
+ *   2. else the roles mapped from the person's directory groups (idp_client_group_roles);
+ *   3. else an empty list, which means "no role": the application gives its lowest role or refuses, as it chooses.
+ *
+ * Returns `null` when the lookup FAILS, as distinct from an empty array for "looked, and there is none". The claim is then omitted,
+ * never defaulted: the lesson recorded for the DMS roles claim above is that a fabricated default demotes (or promotes) real people
+ * when a lookup blips. Only roles still in the catalogue are returned, so a role withdrawn from an application cannot linger in a token.
+ */
+export async function resolveAppRoles(clientId: string, email: string, groups: string[]): Promise<string[] | null> {
+  try {
+    const granted = await getGrantedRoles(email, clientId);
+    if (granted.length > 0) return granted;
+    if (groups.length === 0) return [];
+    const { rows } = await pool.query<{ role_name: string }>(
+      `SELECT DISTINCT gr.role_name
+         FROM idp_client_group_roles gr
+         JOIN idp_client_roles cr ON cr.client_id = gr.client_id AND cr.role_name = gr.role_name
+        WHERE gr.client_id = $1 AND gr.group_dn = ANY($2::text[])
+        ORDER BY gr.role_name ASC`,
+      [clientId, groups],
+    );
+    return rows.map((r) => r.role_name);
+  } catch (err) {
+    logger.error({ err, clientId }, '[idp:claims:ALERT] app_roles lookup failed; omitting the claim (never defaulting it)');
+    return null;
+  }
+}

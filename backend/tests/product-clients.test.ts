@@ -17,24 +17,32 @@ describe('PRODUCT_CLIENTS_JSON: extra applications that sign in through this IdP
     expect(parseProductClients('[]')).toEqual([]);
   });
 
-  it('a valid entry becomes a client with the standard scope and nothing else added', () => {
+  it('a valid entry becomes a client with the standard scope (openid profile email app_roles) and no roles unless it declares them', () => {
     const [c] = parseProductClients(JSON.stringify([client()]));
     expect(c).toEqual({
       client_id: 'shop',
       client_secret: 'a-secret-of-enough-length',
-      scope: 'openid profile email',
+      scope: 'openid profile email app_roles',
+      roles: [],
       redirect_uris: ['https://shop.example.com/auth/callback'],
       post_logout_redirect_uris: ['https://shop.example.com/'],
       name: 'Shop',
     });
   });
 
-  it('an optional health_uri is kept, and must be an http(s) address', () => {
-    const [c] = parseProductClients(JSON.stringify([client({ health_uri: 'http://retail:16101/health/ready' })]));
-    expect(c.health_uri).toBe('http://retail:16101/health/ready');
-    expect(parseProductClients(JSON.stringify([client()]))[0]).not.toHaveProperty('health_uri');
-    for (const bad of ['', 'ftp://x/y', 'javascript:alert(1)', 5]) {
-      expect(() => parseProductClients(JSON.stringify([client({ health_uri: bad })]))).toThrow(/health_uri must be an http\(s\) address/);
+  it('declared roles are kept in order, labelled (the name when there is no label), and validated', () => {
+    const [c] = parseProductClients(JSON.stringify([client({ roles: [{ name: 'shop-editor', label: 'Editor' }, { name: 'shop-viewer' }] })]));
+    expect(c.roles).toEqual([{ name: 'shop-editor', label: 'Editor' }, { name: 'shop-viewer', label: 'shop-viewer' }]);
+    for (const [why, roles, message] of [
+      ['not a list', 'admin', /roles must be a list/],
+      ['a bad name', [{ name: 'Not Valid' }], /name must be lower-case/],
+      ['a name that is too short', [{ name: 'a' }], /name must be lower-case/],
+      ['a duplicate', [{ name: 'shop-editor' }, { name: 'shop-editor' }], /listed twice/],
+      ['a label that is too long', [{ name: 'shop-editor', label: 'x'.repeat(81) }], /label must be text of at most 80/],
+      ['an entry that is not an object', [5], /name must be lower-case/],
+    ] as Array<[string, unknown, RegExp]>) {
+      expect(() => parseProductClients(JSON.stringify([client({ roles })]))).toThrow(message);
+      void why;
     }
   });
 

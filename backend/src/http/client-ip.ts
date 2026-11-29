@@ -45,6 +45,31 @@ export const EDGE_CLIENT_IP_HEADER = 'x-kg-client-ip';
 const LOOPBACK = /^(127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/;
 const IP_SHAPE = /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-f:]+)$/i;
 
+/**
+ * The client address for a request seen as a raw Node socket (what a Koa-based handler such as oidc-provider's hooks has): the edge header
+ * when the TCP peer is the local proxy chain, else the peer itself. The same rule as edgeClientIp, written once for both.
+ */
+export function edgeAddressOf(peer: string | undefined, headerValue: unknown): string {
+  const value = normalizeClientIp(Array.isArray(headerValue) ? (headerValue[0] as string | undefined) : (headerValue as string | undefined));
+  if (LOOPBACK.test(peer ?? '') && value && IP_SHAPE.test(value)) return value;
+  return normalizeClientIp(peer);
+}
+
+/**
+ * True when this request is one of the platform's OWN backends calling us (the portal callback, the GMS bridge, DMS's OIDC callback): the TCP peer is
+ * loopback AND the edge header is either absent (a direct call to this backend) or itself a loopback address (the same call made through Apache on this machine,
+ * which a server whose DMS has no OIDC_TOKEN_ENDPOINT makes). Anything arriving from outside goes through Apache, which always writes X-Edge-Client-IP with the
+ * REMOTE address (`set` overwrites a forged one), and a remote client cannot have a loopback address there; only a process on this machine can.
+ */
+export function isInternalServiceCall(req: { socket?: { remoteAddress?: string }; headers: Record<string, unknown> }): boolean {
+  const peer = req.socket?.remoteAddress ?? '';
+  if (!LOOPBACK.test(peer)) return false;
+  const raw = req.headers[EDGE_CLIENT_IP_HEADER];
+  const value = normalizeClientIp(Array.isArray(raw) ? raw[0] : (raw as string | undefined));
+  if (!value || !IP_SHAPE.test(value)) return true;
+  return LOOPBACK.test(value);
+}
+
 /** Express middleware: when the request reached us from the local proxy chain and carries the edge header, make `req.ip` that address. */
 export function edgeClientIp(req: { socket?: { remoteAddress?: string }; headers: Record<string, unknown> }, _res: unknown, next: () => void): void {
   const peer = req.socket?.remoteAddress ?? '';

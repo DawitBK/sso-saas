@@ -9,22 +9,13 @@
  */
 import crypto from 'node:crypto';
 import type { CookieOptions, Response } from 'express';
+import { cookieValuesFromHeader } from './cookies.js';
 
 const TOKEN = /^[a-f0-9]{48}$/;
 
-function cookieValues(header: string | undefined, name: string): string[] {
-  if (!header) return [];
-  const out: string[] = [];
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === name) out.push(decodeURIComponent(part.slice(i + 1).trim()));
-  }
-  return out;
-}
-
 /** The token to put in the page: the one the browser already sent for `name` if it is well formed, else a fresh one. The cookie is (re)written either way so its attributes stay current. */
 export function reuseOrIssueCsrf(res: Response, name: string, options: CookieOptions): string {
-  const sent = cookieValues(res.req?.headers?.cookie, name).find((v) => TOKEN.test(v));
+  const sent = cookieValuesFromHeader(res.req?.headers?.cookie, name).find((v) => TOKEN.test(v));
   const token = sent ?? crypto.randomBytes(24).toString('hex');
   res.cookie(name, token, options);
   return token;

@@ -17,6 +17,7 @@ import { collectPlatformMetrics } from './metrics.js';
 import { collectSystem } from './system.js';
 import { lastAuditChainState } from './auditChain.js';
 import { LATENCY_BUCKETS_SECONDS, snapshotHttpStats, type HttpSeries } from './httpStats.js';
+import { snapshotServiceMetrics } from './serviceMetrics.js';
 
 export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8';
 
@@ -79,8 +80,9 @@ export class Exposition {
 type SystemView = Awaited<ReturnType<typeof collectSystem>>;
 
 /** Pure: the exposition for already-collected data (what the tests drive). */
-export function renderPrometheus(input: { platform: Record<string, number>; system: SystemView; http: HttpSeries[]; auditChain: ReturnType<typeof lastAuditChainState> }): string {
+export function renderPrometheus(input: { platform: Record<string, number>; system: SystemView; http: HttpSeries[]; auditChain: ReturnType<typeof lastAuditChainState>; service?: ReturnType<typeof snapshotServiceMetrics> }): string {
   const { platform: p, system: s, http } = input;
+  const service = input.service ?? snapshotServiceMetrics();
   const e = new Exposition();
   const ts = (iso: string | null | undefined): number => (iso ? Math.floor(new Date(iso).getTime() / 1000) : 0);
 
@@ -129,6 +131,9 @@ export function renderPrometheus(input: { platform: Record<string, number>; syst
     { value: p.users_mfa_secret_undecryptable ?? 0 },
   ]);
 
+  e.metric('sso_service_tokens_issued_total', 'counter', 'Service (machine) tokens issued since start, by service client.', service.issued.map((x) => ({ labels: { client: x.client }, value: x.value })));
+  e.metric('sso_service_token_refused_total', 'counter', 'Service token requests refused since start, by reason.', service.refused.map((x) => ({ labels: { reason: x.reason }, value: x.value })));
+
   e.metric('sso_job_runs_total', 'counter', 'Runs of each background job since start.', s.jobs.map((j) => ({ labels: { job: j.name }, value: j.runs })));
   e.metric('sso_job_failures_total', 'counter', 'Failed runs of each background job since start.', s.jobs.map((j) => ({ labels: { job: j.name }, value: j.failures })));
   e.metric('sso_job_last_success_timestamp_seconds', 'gauge', 'Unix time of each job last successful run (0 if none yet).', s.jobs.map((j) => ({ labels: { job: j.name }, value: ts(j.lastOkAt) })));
@@ -141,14 +146,14 @@ export function renderPrometheus(input: { platform: Record<string, number>; syst
   e.metric('sso_password_checks_completed_total', 'counter', 'Password checks completed since start.', [{ value: s.passwordChecks.completed }]);
   e.metric('sso_password_checks_refused_total', 'counter', 'Sign-ins turned away as busy since start (a rising value means sign-in is being flooded).', [{ value: s.passwordChecks.refused }]);
 
-  e.metric('sso_notifications_pending', 'gauge', 'Sign-out notices to DMS, GMS and other applications still waiting to get through.', [{ value: s.notifications.pending }]);
+  e.metric('sso_notifications_pending', 'gauge', 'Sign-out notices to DMS/GMS still waiting to get through.', [{ value: s.notifications.pending }]);
   e.metric('sso_notifications_oldest_pending_seconds', 'gauge', 'Age of the oldest pending notice (0 when none).', [{ value: s.notifications.oldestPendingSeconds ?? 0 }]);
   e.metric('sso_notifications_abandoned_7d', 'gauge', 'Notices given up on in the last 7 days.', [{ value: s.notifications.abandonedLast7Days }]);
 
   e.metric(
     'sso_peer_up',
     'gauge',
-    '1 when the system (DMS, GMS or another application with a health address) answered the last probe (omitted when switched off).',
+    '1 when DMS/GMS answered the last probe (omitted when switched off).',
     s.peers.filter((x) => x.state !== 'off').map((x) => ({ labels: { peer: x.name }, value: x.state === 'ok' ? 1 : 0 })),
   );
   e.metric(

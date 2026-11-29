@@ -7,22 +7,7 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
 import { getPortalSession, type PortalSession } from '../portal/session.js';
-
-function cookieValues(req: Request, name: string): string[] {
-  const h = req.headers.cookie;
-  if (!h) return [];
-  const out: string[] = [];
-  for (const part of h.split(';')) {
-    const i = part.indexOf('=');
-    if (i === -1 || part.slice(0, i).trim() !== name) continue;
-    try {
-      out.push(decodeURIComponent(part.slice(i + 1).trim()));
-    } catch {
-      /* a malformed value is not a session */
-    }
-  }
-  return out;
-}
+import { cookieValues } from '../http/cookies.js';
 
 export function sessionHashOf(key: string): string {
   return crypto.createHash('sha256').update(`owner-session\n${key}`).digest('hex');

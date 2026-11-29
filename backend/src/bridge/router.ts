@@ -25,6 +25,7 @@ import { setWebSession, takeWebSession } from '../db/web-sessions.js';
 import { createFlowBinding, flowBindingMatches, flowBindingCookieOptions } from '../auth/flow-binding.js';
 import { loadClients } from '../oidc/clients.js';
 import { logger } from '../logging/logger.js';
+import { firstCookie } from '../http/cookies.js';
 
 const BIND_COOKIE = 'gms_bridge_bind';
 /**
@@ -35,15 +36,7 @@ const BIND_COOKIE = 'gms_bridge_bind';
  */
 const STATE_BIND_COOKIE = 'gms_bridge_state_bind';
 
-function cookieValue(req: Request, name: string): string | undefined {
-  const h = req.headers.cookie;
-  if (!h) return undefined;
-  for (const part of h.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
-  }
-  return undefined;
-}
+const cookieValue = firstCookie;
 
 const CLIENT_ID = 'gms';
 const ISS = IDP_CONFIG.issuer.replace(/\/$/, '');

@@ -20,6 +20,7 @@ import crypto from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { writeAudit } from '../../admin/audit.js';
 import { requireAdminJson } from '../../admin/requireAdmin.js';
+import { cookieValues } from '../../http/cookies.js';
 import { isPlatformAdminSession } from '../../auth/platform-admin.js';
 import { IDP_CONFIG } from '../../config.js';
 import { reuseOrIssueCsrf } from '../../http/csrf-token.js';
@@ -55,12 +56,8 @@ function issueOwnerCsrf(res: Response): string {
 }
 
 function csrfOk(req: Request): boolean {
-  const header = req.headers.cookie ?? '';
-  let cookie = '';
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === OWNER_CSRF_COOKIE) cookie = decodeURIComponent(part.slice(i + 1).trim());
-  }
+  // The last value sent wins (the path-scoped cookie is the most specific one); a malformed value is simply not a match.
+  const cookie = cookieValues(req, OWNER_CSRF_COOKIE).pop() ?? '';
   const submitted = typeof req.body?.csrf === 'string' ? (req.body.csrf as string) : '';
   if (!cookie || !submitted || cookie.length !== submitted.length) return false;
   return crypto.timingSafeEqual(Buffer.from(cookie), Buffer.from(submitted));

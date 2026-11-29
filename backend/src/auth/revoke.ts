@@ -91,6 +91,19 @@ export async function revokeAllSessions(accountId: string, email: string): Promi
   // The other registered applications (MOS, the product apps) hold their own sessions too.
   const [dmsNotified, appsFailed] = await Promise.all([notifyDmsLogout(accountId), notifyAppLogouts(accountId)]);
 
+  // Tell the other systems this person's sessions were ended (identity event feed). Never for the platform administrator, and never allowed to
+  // fail the revocation: the sessions are already gone, so a feed problem is logged, not thrown.
+  // The database decides who counts as the platform administrator, in the same statement (a cache of that fact must never be what keeps the
+  // owner out of a feed).
+  try {
+    await pool.query(
+      `SELECT idp_emit_event('session.revoked', 'user/' || id, jsonb_build_object('sub', id)) FROM idp_users WHERE id = $1 AND NOT is_platform_admin`,
+      [accountId],
+    );
+  } catch (err) {
+    logger.error({ err, accountId }, '[idp:events:ALERT] could not write session.revoked to the event feed');
+  }
+
   return {
     oidcArtifacts: oidc.rowCount ?? 0,
     portalSessions: portal.rowCount ?? 0,

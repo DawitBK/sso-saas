@@ -83,6 +83,7 @@ export const SETTINGS: SettingDef[] = [
   { key: 'lockout.minutes', group: 'lockout', label: 'Lock period and counting window', help: 'How long the lock lasts, and how far back failures are counted.', type: 'int', min: 1, max: 240, unit: 'minutes', editableBy: 'platform', applies: 'immediately', defaultValue: () => 15 },
 
   // ── Two-factor ──────────────────────────────────────────────────────────────────────────────────────────────────
+  { key: 'mfa.requiredApps', group: 'mfa', label: 'Applications that require two-factor', help: 'People signing in to these applications must use an authenticator app. Someone who has not turned one on is refused with a message that tells them how, and an older password-only sign-in is asked to sign in again. Add an application only after its users have enrolled.', type: 'apps', editableBy: 'platform', applies: 'new-sign-ins', defaultValue: () => [] },
   { key: 'mfa.requireForAdmins', group: 'mfa', label: 'Require two-factor for console administrators', help: 'An administrator without an authenticator app enrolled is refused the console until they enrol one (Portal > Security). Turn it on after every administrator has enrolled.', type: 'bool', editableBy: 'platform', applies: 'immediately', defaultValue: () => IDP_CONFIG.adminRequireMfa },
 
   // ── Sessions and tokens ─────────────────────────────────────────────────────────────────────────────────────────

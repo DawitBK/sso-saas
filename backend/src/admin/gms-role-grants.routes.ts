@@ -96,7 +96,7 @@ export function gmsRoleGrantsRouter(): Router {
 
     const parsedParams = parseOrSendError(
       EmailParamSchema,
-      { email: decodeURIComponent(String(req.params.email ?? '')) },
+      { email: String(req.params.email ?? '') },
       sendError,
     );
     if (!parsedParams) return;
@@ -117,7 +117,7 @@ export function gmsRoleGrantsRouter(): Router {
 
     const parsedParams = parseOrSendError(
       EmailParamSchema,
-      { email: decodeURIComponent(String(req.params.email ?? '')) },
+      { email: String(req.params.email ?? '') },
       sendError,
     );
     if (!parsedParams) return;

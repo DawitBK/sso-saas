@@ -16,11 +16,12 @@ import dotenv from "dotenv";
 import { parseLicenseEnforcement, parseLicenseRequired } from "./licenses/enforcement.js";
 import { parseOwnerAuthenticatorRequired, parseOwnerVerificationRequired } from "./owner/policy.js";
 import { parseProductClients } from "./oidc/product-clients.js";
+import { isOverBroad, parseCidr, parseResources, parseServiceClients } from "./oidc/service-clients.js";
 
 // ---------------------------------------------------------------------------
 // ENV FILE LOADING CONTRACT — kept identical between SSO and DMS (each's own
-// config.ts/env.ts). GMS is a deliberate exception (it is the reference implementation for env
-// loading on this platform and is not to be changed) —
+// config.ts/env.ts). GMS is a deliberate exception (see its own CLAUDE.md:
+// "GMS is the reference implementation for env loading — don't change it") —
 // it achieves the same practical isolation through its own native
 // `['.env', '.env.<nodeEnv>']` layering instead of this file's explicit
 // per-mode branches, so don't expect byte-identical code there.
@@ -69,7 +70,7 @@ if (externalNodeEnv === "production") {
         "Production configuration is read from .env.production ONLY — `.env` is the development " +
         "file and is deliberately not read in production.\n" +
         ".env.production is gitignored (it holds real secrets) so it is never part of a clone or a " +
-        "file copy: it has to be placed on this machine by hand.",
+        "file copy: it has to be placed on this machine by hand. See MANUAL-TRANSFER-TO-SERVER.md.",
     );
   }
   // override:true so this file wins over any inherited shell/global var
@@ -101,7 +102,12 @@ if (externalNodeEnv === "production") {
   const devEnvPath = fs.existsSync(developmentEnvPath)
     ? developmentEnvPath
     : path.resolve(process.cwd(), ".env");
-  baseEnvLoad = dotenv.config({ path: devEnvPath, override: true });
+  // The development file normally WINS over inherited variables (a stray machine-wide value must not beat it). The real-provider test harness
+  // (tests-provider/harness.ts) is the one exception: each of its tests registers its own clients and settings through the environment, and a developer's
+  // local .env.development (which now carries the DCC client in PRODUCT_CLIENTS_JSON) silently replaced them, so 32 of 70 tests failed on every machine that
+  // has that file. IDP_TEST_ENV_WINS=true makes the file only fill in what the environment did not set. It cannot be used in this branch's production or
+  // mirror siblings above (they never reach this line), and the DATABASE_URL guard below still applies.
+  baseEnvLoad = dotenv.config({ path: devEnvPath, override: process.env.IDP_TEST_ENV_WINS !== 'true' });
   if (externalNodeEnv) {
     process.env.NODE_ENV = externalNodeEnv;
   }
@@ -113,8 +119,8 @@ if (externalNodeEnv === "production") {
  * loaded file, so a stray/machine-wide DATABASE_URL from the shell environment
  * still wins silently if that line is ever missing, blank, or commented out (a
  * fresh checkout, a bad merge, someone debugging). This exact footgun has
- * already bitten this platform more than once (MRS needed two separate
- * fixes for it). Refuse to boot on an
+ * already bitten this platform more than once (see root CLAUDE.md "Known
+ * footguns" — MRS needed two separate fixes for it). Refuse to boot on an
  * ambient DATABASE_URL the loaded env file did not define, unless
  * DATABASE_URL_TRUSTED=1 explicitly says that's expected.
  *
@@ -220,6 +226,14 @@ export const DEV_DEFAULT_CLIENT_SECRETS = [
 /** Extra applications from PRODUCT_CLIENTS_JSON, parsed once (a malformed list stops the start; oidc/product-clients.ts). */
 const PRODUCT_CLIENT_LIST = parseProductClients(process.env.PRODUCT_CLIENTS_JSON);
 
+/** Service clients (systems that authenticate as themselves) and the extra resources they call (oidc/service-clients.ts); malformed lists stop the start. */
+const SERVICE_CLIENT_LIST = parseServiceClients(process.env.PRODUCT_SERVICES_JSON);
+const RESOURCE_LIST = parseResources(process.env.PRODUCT_RESOURCES_JSON);
+
+/** The roles each product client declares (oidc/product-clients.ts), seeded add-only into idp_client_roles at boot (oidc/clients.ts). */
+export const PRODUCT_CLIENT_ROLES: ReadonlyArray<{ client_id: string; name: string; roles: ReadonlyArray<{ name: string; label: string }> }> =
+  PRODUCT_CLIENT_LIST.map((c) => ({ client_id: c.client_id, name: c.name, roles: c.roles }));
+
 export const IDP_CONFIG = {
   env: NODE_ENV,
   isProd,
@@ -262,9 +276,9 @@ export const IDP_CONFIG = {
   ).replace(/\/$/, ""),
   port: envInt("PORT", 7300),
   /**
-   * Interface to bind. Loopback by default, per the pre-deploy
-   * rule ("All 4 API ports loopback-only: 7100/7200/7300/7400 …
-   * Nothing on 0.0.0.0") and the platform's stated
+   * Interface to bind. Loopback by default, per DEPLOYMENT-GUIDE.md's C5
+   * pre-deploy check ("All 4 API ports loopback-only: 7100/7200/7300/7400 …
+   * Nothing on 0.0.0.0") and SERVER-INFRASTRUCTURE-AUDIT.md §2's stated
    * architecture: Apache on 80/443 is the ONLY sanctioned public entry point.
    *
    * This service previously passed no host to app.listen() at all, which means
@@ -314,6 +328,16 @@ export const IDP_CONFIG = {
   adminRequireMfa: env("ADMIN_REQUIRE_MFA", "false").toLowerCase() === "true",
 
   trustProxyHops: envInt("TRUST_PROXY_HOPS", 1),
+
+  /**
+   * POST /token ceilings per minute (infrastructure/tokenLimiter.ts). `external`: per real client address (a request that came through the edge proxy).
+   * `internal`: ONE shared bucket for the platform's own backends (loopback, no edge header): the portal callback, the GMS bridge and DMS exchange every
+   * sign-in's authorization code here, so this must sit far above the number of people signing in per minute.
+   */
+  tokenRateLimit: {
+    external: envInt("TOKEN_RATE_LIMIT_PER_MINUTE", 60),
+    internal: envInt("TOKEN_INTERNAL_RATE_LIMIT_PER_MINUTE", 3000),
+  },
 
   /**
    * Platform licensing (docs/operations/PLATFORM-LICENSING.md): `enforce` (default), `warn` (compute and report, never block) or `off`.
@@ -475,16 +499,6 @@ export const IDP_CONFIG = {
       : []),
     ...PRODUCT_CLIENT_LIST.filter((c) => c.backchannel_logout_uri).map((c) => ({ client_id: c.client_id, uri: c.backchannel_logout_uri as string })),
   ] as Array<{ client_id: string; uri: string }>,
-  /**
-   * The applications whose reachability the System page shows, besides DMS and GMS: MOS (MOS_HEALTH_URL, when MOS_ENABLED=true) and every PRODUCT_CLIENTS_JSON
-   * entry that has a health_uri. `label` is the name the console shows. Empty when none is configured (ops/peers.ts).
-   */
-  appHealthTargets: [
-    ...(process.env.MOS_ENABLED === "true" && (process.env.MOS_HEALTH_URL ?? "").trim()
-      ? [{ client_id: "mos", label: "MOS", uri: (process.env.MOS_HEALTH_URL ?? "").trim() }]
-      : []),
-    ...PRODUCT_CLIENT_LIST.filter((c) => c.health_uri).map((c) => ({ client_id: c.client_id, label: c.name, uri: c.health_uri as string })),
-  ] as Array<{ client_id: string; label: string; uri: string }>,
   dmsInternalApiKey: process.env.DMS_INTERNAL_API_KEY ?? "",
   dmsDefaultTenant: process.env.DMS_DEFAULT_TENANT ?? "examplecorp",
 
@@ -561,6 +575,10 @@ export const IDP_CONFIG = {
    * Registered relying parties, seeded into `idp_clients` on first boot.
    * Redirect URIs align with the scaffold defaults; override per environment.
    */
+  /** Service clients from PRODUCT_SERVICES_JSON: seeded add-only (oidc/service-identity.ts). Empty unless set. */
+  serviceSeed: SERVICE_CLIENT_LIST,
+  /** Extra resources and scopes from PRODUCT_RESOURCES_JSON: seeded add-only. Empty unless set. */
+  resourceSeed: RESOURCE_LIST,
   clientSeed: [
     {
       client_id: "edams",
@@ -631,7 +649,7 @@ export const IDP_CONFIG = {
     // Other applications that sign in through this IdP (oidc/product-clients.ts): PRODUCT_CLIENTS_JSON is a JSON list of
     // {client_id, client_secret, redirect_uris, post_logout_redirect_uris, name}; absent or empty means none. Same rule as MOS:
     // every secret and address comes from the environment, none has a default, and a malformed list stops the start.
-    ...PRODUCT_CLIENT_LIST.map(({ backchannel_logout_uri: _backchannel, ...client }) => client),
+    ...PRODUCT_CLIENT_LIST.map(({ backchannel_logout_uri: _backchannel, roles: _roles, ...client }) => client),
   ],
 };
 
@@ -671,6 +689,18 @@ function assertProdSafeDefaults(): void {
         `client_secret for "${c.client_id}" still looks like an unfilled .env.production.example placeholder`,
       );
   }
+  // Service clients (machine identity): a secret that is a placeholder, and a token that could be requested from anywhere, are refused.
+  for (const svc of IDP_CONFIG.serviceSeed) {
+    if (looksLikePlaceholder(svc.client_secret))
+      problems.push(`client_secret for service client "${svc.client_id}" still looks like an unfilled .env.production.example placeholder`);
+    if (svc.allowed_cidrs.length === 0)
+      problems.push(`service client "${svc.client_id}" has no allowed_cidrs: in production a token may only be requested from named addresses`);
+    for (const text of svc.allowed_cidrs) {
+      const cidr = parseCidr(text);
+      if (cidr && isOverBroad(cidr))
+        problems.push(`service client "${svc.client_id}" allows ${text}, which is far too wide: name the addresses the system really calls from`);
+    }
+  }
   if (IDP_CONFIG.databaseUrl.includes(":change-me@"))
     problems.push("DATABASE_URL still uses the dev placeholder password");
   // Added 2026-10-10 (security audit): settings whose comments say "never in production" are now refused there.
@@ -685,10 +715,10 @@ function assertProdSafeDefaults(): void {
   if (IDP_CONFIG.auditHmacSecret.length < 16)
     problems.push("IDP_AUDIT_HMAC_SECRET must be at least 16 characters");
   // NOTE (2026-07-31, explicit user decision): idpprod intentionally shares the
-  // same a well-known weak password password as gmsprod/dmsprod/mrm. The
-  // hard boot-refuse on that password (pre-deploy check C6) was relaxed back down to "documented,
+  // same a well-known weak password password as gmsprod/dmsprod/mrm (see root CLAUDE.md). C6's
+  // hard boot-refuse on that password was relaxed back down to "documented,
   // not enforced" for this DB — do not re-add without checking with the user
-  // first, since rotating it is still recommended.
+  // first, since the deploy guide still recommends rotating it.
   if (IDP_CONFIG.cookieKeys.some((k) => k.startsWith("dev-cookie-key") || looksLikePlaceholder(k)))
     problems.push("COOKIE_KEYS still uses the dev placeholder keys");
   if (
@@ -732,7 +762,7 @@ function assertProdSafeDefaults(): void {
   // excludes dms.apiBaseUrl/dms.backchannelLogoutUri/gms.apiBase: those are
   // server-to-server calls SSO's own backend makes directly (admin console
   // internal-API calls, backchannel logout POSTs, the GMS bridge), and on
-  // this platform's actual single-host topology (one
+  // this platform's actual single-host topology (root CLAUDE.md — one
   // internal server behind one Apache) they are CORRECTLY 127.0.0.1/loopback
   // in production, not a bug — guarding them here broke a real local-prod
   // boot on 2026-08-07 (SSO_API_BASE/GMS_API_BASE/DMS_API_BASE_URL are all
@@ -782,7 +812,7 @@ function redactDbUrl(url: string): string {
 /**
  * Mirror image of assertProdSafeDefaults(): catches a DEV process that has
  * somehow resolved a production-looking resource — the exact failure mode
- * known on this platform as a footgun (a machine-wide
+ * documented in root CLAUDE.md's "Known footguns" (a machine-wide
  * DATABASE_URL/other env var silently winning over this service's own
  * `.env`). `dotenv.config({ override: true })` above already fixes that for
  * this process's OWN env loading, but this is a loud, independent backstop:

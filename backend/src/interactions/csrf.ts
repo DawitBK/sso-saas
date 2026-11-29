@@ -8,19 +8,9 @@ import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { IDP_CONFIG } from '../config.js';
 import { reuseOrIssueCsrf } from '../http/csrf-token.js';
+import { cookieValuesFromHeader } from '../http/cookies.js';
 
 const COOKIE = 'idp_csrf';
-
-function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
-  }
-  return out;
-}
 
 /** Issue a CSRF token, set the cookie, return the value for the template. */
 export function issueCsrf(res: Response, isProd: boolean): string {
@@ -41,7 +31,8 @@ export function issueCsrf(res: Response, isProd: boolean): string {
 
 /** Validate the submitted token against the cookie. */
 export function validateCsrf(req: Request): boolean {
-  const cookie = parseCookies(req.headers.cookie)[COOKIE];
+  // The last value sent wins, as before; a malformed cookie anywhere in the header is ignored, never an error.
+  const cookie = cookieValuesFromHeader(req.headers.cookie, COOKIE).pop();
   const submitted = (req.body?.csrf as string) ?? '';
   if (!cookie || !submitted || cookie.length !== submitted.length) return false;
   return crypto.timingSafeEqual(Buffer.from(cookie), Buffer.from(submitted));

@@ -51,9 +51,13 @@ describe('lockout switched off (default)', () => {
     wire(row({ failed_logins: 40 }));
     const r = await authenticateUser('a@b.co', 'nope', '10.0.0.1');
     expect(r).toEqual({ ok: false, reason: 'invalid_credentials' });
-    const update = mockQuery.mock.calls.find((c) => /SET failed_logins = \$2, locked_until = \$3/.test(String(c[0])));
+    // The failure counter is one atomic statement now (count + lock computed inside it, so parallel wrong passwords cannot be lost):
+    // "never sets locked_until" is therefore pinned two ways. The statement may set a lock ONLY under its fourth parameter ("this
+    // failure may lock"), and that parameter is false while lockout is off.
+    const update = mockQuery.mock.calls.find((c) => /UPDATE idp_users[\s\S]*SET failed_logins = CASE/.test(String(c[0])));
     expect(update).toBeDefined();
-    expect(update![1][2]).toBeNull();
+    expect(String(update![0])).toMatch(/locked_until = CASE\s+WHEN \$4::boolean AND/);
+    expect(update![1][3]).toBe(false);
   });
 });
 
@@ -72,5 +76,31 @@ describe('lockout switched on', () => {
     const q = mockQuery.mock.calls.find((c) => /FROM idp_login_events/.test(String(c[0])));
     expect(q![1][2]).toBe(cleared);
     expect(String(q![0])).toMatch(/created_at > \$3/);
+  });
+
+  // Companion cases for the atomic failure counter: with lockout ON the statement is allowed to lock exactly when the failures are
+  // concentrated (authenticateUser decides that from the sign-in log); spread-out failures never hard-lock the row.
+  const failureUpdate = () => mockQuery.mock.calls.find((c) => /UPDATE idp_users[\s\S]*SET failed_logins = CASE/.test(String(c[0])));
+
+  it('a wrong password may set the row lock when lockout is on and the failures are concentrated', async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (/FROM idp_login_events/.test(sql)) return { rows: [{ email_failures: '1', distinct_ips: '1', pair_failures: '1', ip_failures: '1' }] };
+      if (/SELECT login_failures_cleared_at/.test(sql)) return { rows: [{ login_failures_cleared_at: null }] };
+      if (/FROM idp_users WHERE lower\(btrim\(email\)\)/.test(sql)) return { rows: [row({ failed_logins: 3 })] };
+      return { rows: [], rowCount: 1 };
+    });
+    await authenticateUser('a@b.co', 'nope', '10.0.0.1');
+    expect(failureUpdate()![1][3]).toBe(true);
+  });
+
+  it('a wrong password never hard-locks the row when the failures come from many addresses (the lockout-as-a-weapon case)', async () => {
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (/FROM idp_login_events/.test(sql)) return { rows: [{ email_failures: '4', distinct_ips: '4', pair_failures: '1', ip_failures: '1' }] };
+      if (/SELECT login_failures_cleared_at/.test(sql)) return { rows: [{ login_failures_cleared_at: null }] };
+      if (/FROM idp_users WHERE lower\(btrim\(email\)\)/.test(sql)) return { rows: [row({ failed_logins: 3 })] };
+      return { rows: [], rowCount: 1 };
+    });
+    await authenticateUser('a@b.co', 'nope', '10.0.0.1');
+    expect(failureUpdate()![1][3]).toBe(false);
   });
 });

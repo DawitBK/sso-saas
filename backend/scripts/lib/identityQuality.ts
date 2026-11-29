@@ -6,6 +6,8 @@
  * decides. (scripts/report-identity-quality.ts prints the report; scripts/one-time/verify-imported-users.ts holds the earlier hand-made list of the same kind.)
  */
 
+import { SIGN_IN_EMAIL } from '../../src/admin/user-input.js';
+
 export interface Identity {
   email: string;
   givenName: string;
@@ -14,7 +16,7 @@ export interface Identity {
   source: string;
 }
 
-export type FindingKind = 'no-domain-dot' | 'domain-typo' | 'junk-address' | 'missing-name' | 'possible-duplicate' | 'surrounding-space';
+export type FindingKind = 'no-domain-dot' | 'domain-typo' | 'junk-address' | 'missing-name' | 'possible-duplicate' | 'surrounding-space' | 'cannot-sign-in';
 
 export interface Finding {
   kind: FindingKind;
@@ -55,6 +57,11 @@ export function findIdentityProblems(all: Identity[], opts: { dominantMin?: numb
     const email = p.email;
     const [local = '', domain = ''] = email.split('@');
     if (email !== email.trim()) findings.push({ kind: 'surrounding-space', email, detail: 'The address has a space at its start or end', suggestion: email.trim() });
+    // An address the sign-in form itself refuses can never be typed into it (admin/user-input.ts SIGN_IN_EMAIL): the account exists and nobody can use it.
+    // A domain with no dot is reported by its own, more helpful finding below, so it is not repeated here.
+    if (email === email.trim() && (!domain || domain.includes('.')) && !SIGN_IN_EMAIL.safeParse(email).success) {
+      findings.push({ kind: 'cannot-sign-in', email, detail: 'The sign-in form refuses this address as written (a doubled or edge dot, a one-letter ending, a non-ASCII letter...), so this account can never sign in', suggestion: null });
+    }
     const d = domain.toLowerCase();
     if (domain && !domain.includes('.')) {
       const near = dominant.find((x) => distance(d.replace(/(com|net|org)$/, '.$1'), x) <= 1 || distance(d, x.replace('.', '')) <= 1);

@@ -13,7 +13,6 @@ import { DEV_DEFAULT_CLIENT_SECRETS, IDP_CONFIG } from '../config.js';
 import { pool } from '../db/pool.js';
 import { PA_IDS_SQL } from '../auth/platform-admin.js';
 import { sameUriSet } from './clients.js';
-import { catalogEditable, clientCatalog, type CatalogRole } from '../admin/app-role-catalog.js';
 
 /** Plain-language facts about each seeded client that the database does not hold. */
 export const CLIENT_FACTS: Record<string, { pattern: string; rolesScope: string | null; critical: string | null; secretNote: string | null }> = {
@@ -21,7 +20,7 @@ export const CLIENT_FACTS: Record<string, { pattern: string; rolesScope: string 
     pattern: 'OpenID Connect client. DMS signs people in itself: it exchanges the code with SSO and reads the person’s roles from the token.',
     rolesScope: 'edams_roles',
     critical: null,
-    secretNote: 'DMS keeps its own copy of this secret (OIDC_CLIENT_SECRET in the .env.production file of DMS). After a rotation, put the new value there and restart DMS; until then signing in to DMS fails.',
+    secretNote: 'DMS keeps its own copy of this secret (OIDC_CLIENT_SECRET in DMS/backend/.env.production). After a rotation, put the new value there and restart DMS; until then signing in to DMS fails.',
   },
   gms: {
     pattern: 'Token bridge. SSO signs GMS in through GMS’s own internal API and hands the browser over through the same-origin gateway.',
@@ -35,12 +34,6 @@ export const CLIENT_FACTS: Record<string, { pattern: string; rolesScope: string 
     critical: 'The portal and the admin console sign in through this client. Its addresses are derived from the service address and it cannot be switched off: an error here would lock every administrator out of the console.',
     secretNote: null,
   },
-};
-
-/** What every application managed from the console has in common. */
-const MANAGED_APP_FACTS = {
-  pattern: 'OpenID Connect client. The application signs people in here (authorization code) and receives their roles in the app_roles claim. Who may open it, and as what, is set on each person’s page under Application roles.',
-  secretNote: 'The application keeps its own copy of this secret. After a rotation, put the new value in the application’s settings and restart it; until then signing in to it fails.',
 };
 
 export interface ClientUsage {
@@ -75,9 +68,6 @@ export interface ClientDetails {
   secretNote: string | null;
   usage: ClientUsage;
   entitledUsers: number | null;
-  /** The roles that can be given to a person for this application, with how many hold each (the client page edits them when `rolesEditable`). */
-  roles: CatalogRole[];
-  rolesEditable: boolean;
 }
 
 interface Row {
@@ -152,23 +142,6 @@ function toDetails(row: Row, usage: ClientUsage, entitledUsers: number | null): 
     secretNote: facts.secretNote,
     usage,
     entitledUsers,
-    roles: [],
-    rolesEditable: false,
-  };
-}
-
-/** Fill in the role catalog, which lives in its own table. */
-async function withRoles(details: ClientDetails): Promise<ClientDetails> {
-  const roles = await clientCatalog(details.clientId);
-  const rolesEditable = catalogEditable(details.clientId);
-  // An application managed from the console (Retail OS, Library, MOS, any PRODUCT_CLIENTS_JSON entry, ...) has no entry in CLIENT_FACTS; describe it
-  // by how it is wired instead of leaving "Registered client." on its page.
-  const managed = rolesEditable && roles.length > 0 && !(details.clientId in CLIENT_FACTS);
-  return {
-    ...details,
-    roles,
-    rolesEditable,
-    ...(managed ? { pattern: MANAGED_APP_FACTS.pattern, rolesScope: 'app_roles', secretNote: MANAGED_APP_FACTS.secretNote } : {}),
   };
 }
 
@@ -183,7 +156,7 @@ export async function listClientDetails(entitled: (clientId: string) => Promise<
   // In the order the deployment lists them, so the page does not reshuffle.
   for (const id of SEEDED()) {
     const row = byId.get(id);
-    if (row) out.push(await withRoles(toDetails(row, await usageFor(id), await entitled(id))));
+    if (row) out.push(toDetails(row, await usageFor(id), await entitled(id)));
   }
   return out;
 }
@@ -191,7 +164,7 @@ export async function listClientDetails(entitled: (clientId: string) => Promise<
 export async function getClientDetails(clientId: string, entitled: (clientId: string) => Promise<number | null>): Promise<ClientDetails | null> {
   if (!isManagedClient(clientId)) return null;
   const { rows } = await pool.query<Row>(`${SELECT} WHERE client_id = $1`, [clientId]);
-  return rows[0] ? withRoles(toDetails(rows[0], await usageFor(clientId), await entitled(clientId))) : null;
+  return rows[0] ? toDetails(rows[0], await usageFor(clientId), await entitled(clientId)) : null;
 }
 
 export async function updateClientUris(

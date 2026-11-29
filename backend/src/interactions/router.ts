@@ -10,7 +10,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import type Provider from 'oidc-provider';
 import { IDP_CONFIG } from '../config.js';
 import { authenticateUser } from '../auth/account.js';
-import { checkMfaLockout, completePasswordChange, getTotpState, recordMfaAttempt } from '../auth/local-users.js';
+import { checkMfaLockout, claimMfaAttempt, completePasswordChange, getTotpState, recordMfaSuccess } from '../auth/local-users.js';
 import { hashPassword } from '../auth/password.js';
 import { verifyTotp } from '../auth/totp.js';
 import { pool } from '../db/pool.js';
@@ -20,12 +20,9 @@ import { parseOrRenderView } from '../validation/parse.js';
 import { formatZodIssues } from '../validation/format.js';
 import { LoginBodySchema, PasswordChangeBodySchema, TotpBodySchema } from './schemas.js';
 import { logger } from '../logging/logger.js';
+import { AMR_MFA, AMR_PASSWORD, MFA_REQUIRED_MESSAGE, mfaRequiredForClient } from '../auth/mfa-policy.js';
 import { GateBusyError } from '../infrastructure/workGate.js';
 import { consumeRecoveryCode, looksLikeTotp, normalizeRecoveryCode, recoveryCodesRemaining } from '../auth/recovery-codes.js';
-import { accountHasAppAccess } from '../auth/app-roles.js';
-
-/** What a person is told when an application managed from the console has not been given to them. */
-export const APP_ACCESS_DENIED_MESSAGE = 'You have not been given access to this application. Ask an administrator.';
 
 /** Verified-but-not-finished logins parked between steps (password change /
  *  MFA code), keyed by interaction uid. */
@@ -64,7 +61,23 @@ async function recordLoginEvent(req: Request, email: string, success: boolean, r
   }
 }
 
-/** Finish the parked login, honoring the password-change → MFA step order. */
+/** What the parked second-factor step is parked with (idp_web_sessions kind 'mfa'). */
+interface ParkedMfa { accountId: string; /** the person must set a new password once the code is right (an administrator reset it) */ thenChangePassword?: boolean }
+/** What the parked password-change step is parked with (kind 'pwchange'). */
+interface ParkedPasswordChange { accountId: string; /** the second factor was already proved in this sign-in, so none is asked again after the change */ mfaVerified?: boolean }
+
+/** Complete the sign-in: hand the verified account to oidc-provider with the authentication method that was really used. */
+async function finishLogin(provider: Provider, req: Request, res: Response, accountId: string, amr: string[]): Promise<void> {
+  await provider.interactionFinished(req, res, { login: { accountId, remember: true, amr } }, { mergeWithLastSubmission: false });
+}
+
+/**
+ * Finish the parked login after the password was right.
+ *
+ * `thenChangePassword` is set when an administrator reset this password (a new one must be chosen before the session exists). Order: the second
+ * factor comes FIRST, the new password second. It used to be the other way round, so anyone who knew only the temporary password could set the
+ * account's password without ever being asked for the authenticator (and lock the real person out, who then did not know it).
+ */
 async function proceedAfterPassword(
   provider: Provider,
   req: Request,
@@ -72,6 +85,8 @@ async function proceedAfterPassword(
   uid: string,
   clientName: string,
   accountId: string,
+  clientId?: string,
+  thenChangePassword = false,
 ): Promise<void> {
   const totp = await getTotpState(accountId);
   if (totp.enabled && !totp.secret) {
@@ -88,15 +103,22 @@ async function proceedAfterPassword(
     return;
   }
   if (totp.enabled && totp.secret) {
-    await setWebSession('mfa', uid, { accountId }, MFA_TTL_MS);
+    await setWebSession('mfa', uid, { accountId, ...(thenChangePassword ? { thenChangePassword: true } : {}) } satisfies ParkedMfa, MFA_TTL_MS);
     res.render('totp', { uid, clientName, csrf: issueCsrf(res, IDP_CONFIG.isProd), error: null });
     return;
   }
-  await provider.interactionFinished(
-    req, res,
-    { login: { accountId, remember: true } },
-    { mergeWithLastSubmission: false },
-  );
+  if (mfaRequiredForClient(clientId)) {
+    // This application needs a second factor and this person has not turned one on. Refuse with the way forward (v1 does not enrol
+    // inside the sign-in). Recorded as a refusal that never counts toward a lockout: the password was right.
+    const { rows } = await pool.query<{ email: string }>('SELECT email FROM idp_users WHERE id = $1', [accountId]);
+    await recordLoginEvent(req, rows[0]?.email ?? accountId, false, 'mfa_required');
+    res.status(403).render('login', {
+      uid, clientName, csrf: issueCsrf(res, IDP_CONFIG.isProd), email: rows[0]?.email ?? '',
+      error: MFA_REQUIRED_MESSAGE,
+    });
+    return;
+  }
+  await finishLogin(provider, req, res, accountId, AMR_PASSWORD);
 }
 
 // One message for every failure reason (bad password, locked, inactive) — the
@@ -119,17 +141,6 @@ async function finalizeConsent(
     missingResourceScopes?: Record<string, string[]>;
   };
   const accountId = session!.accountId;
-  // An application managed from the console (auth/app-roles.ts) is only for people who hold a role in it. Every authorization of
-  // such an application reaches this step (oidc/provider.ts loadExistingGrant), so a removed role stops the next sign-in.
-  if (!(await accountHasAppAccess(accountId, String(params.client_id)))) {
-    logger.info({ accountId, clientId: String(params.client_id) }, '[idp:access] sign-in refused: the person holds no role in this application');
-    await provider.interactionFinished(
-      req, res,
-      { error: 'access_denied', error_description: APP_ACCESS_DENIED_MESSAGE },
-      { mergeWithLastSubmission: false },
-    );
-    return;
-  }
   let grant = details.grantId ? await provider.Grant.find(details.grantId) : undefined;
   if (!grant) grant = new provider.Grant({ accountId, clientId: String(params.client_id) });
   if (d.missingOIDCScope) grant.addOIDCScope(d.missingOIDCScope.join(' '));
@@ -233,12 +244,18 @@ export function interactionRouter(provider: Provider): Router {
       // set before the SSO session is established. Park the verified login and
       // show the change screen.
       if (result.mustChangePassword) {
-        await setWebSession('pwchange', uid, { accountId: result.accountId }, PWCHANGE_TTL_MS);
+        // Two-factor on: prove the second factor BEFORE the password may be changed (proceedAfterPassword parks the code step and, once the
+        // code is right, shows the change-password screen). Without two-factor the change screen comes straight away, as before.
+        if ((await getTotpState(result.accountId)).enabled) {
+          await proceedAfterPassword(provider, req, res, uid, clientName, result.accountId, String(params.client_id), true);
+          return;
+        }
+        await setWebSession('pwchange', uid, { accountId: result.accountId } satisfies ParkedPasswordChange, PWCHANGE_TTL_MS);
         return res.render('change-password', { uid, clientName, csrf: issueCsrf(res, IDP_CONFIG.isProd), error: null });
       }
 
       // Next step: MFA code if enrolled, else establish the SSO session.
-      await proceedAfterPassword(provider, req, res, uid, clientName, result.accountId);
+      await proceedAfterPassword(provider, req, res, uid, clientName, result.accountId, String(params.client_id));
     } catch (err) {
       next(err);
     }
@@ -256,8 +273,19 @@ export function interactionRouter(provider: Provider): Router {
 
       if (!validateCsrf(req)) return rerender('Session expired, please try again.', 403);
 
-      const parked = await getWebSession<{ accountId: string }>('mfa', uid);
+      const parked = await getWebSession<ParkedMfa>('mfa', uid);
       if (!parked) return rerender('This sign-in expired — start again.');
+
+      /** The code was right: either go on to the forced password change, or finish the sign-in. */
+      const afterCorrectCode = async (): Promise<void> => {
+        await takeWebSession('mfa', uid);
+        if (parked.thenChangePassword) {
+          await setWebSession('pwchange', uid, { accountId: parked.accountId, mfaVerified: true } satisfies ParkedPasswordChange, PWCHANGE_TTL_MS);
+          res.render('change-password', { uid, clientName, csrf: issueCsrf(res, IDP_CONFIG.isProd), error: null });
+          return;
+        }
+        await finishLogin(provider, req, res, parked.accountId, AMR_MFA);
+      };
 
       const { rows: acctRows } = await pool.query<{ email: string }>('SELECT email FROM idp_users WHERE id = $1', [parked.accountId]);
       const accountEmail = acctRows[0]?.email ?? parked.accountId;
@@ -277,26 +305,25 @@ export function interactionRouter(provider: Provider): Router {
       // purpose: someone whose authenticator secret can no longer be read is exactly who needs a recovery code. A wrong code counts
       // toward the same five-attempt lockout as a wrong authenticator code.
       if (!looksLikeTotp(code) && normalizeRecoveryCode(code)) {
+        // Reserve the attempt atomically BEFORE testing the code (claimMfaAttempt): parallel guesses cannot outrun the lock.
+        if (!(await claimMfaAttempt(parked.accountId)).allowed) {
+          await recordLoginEvent(req, accountEmail, false, 'mfa_locked');
+          return rerender('Too many incorrect codes — try again in a few minutes.', 429);
+        }
         if (!(await consumeRecoveryCode(parked.accountId, code))) {
-          await recordMfaAttempt(parked.accountId, false);
           await recordLoginEvent(req, accountEmail, false, 'mfa_failed');
           return rerender('That recovery code is not valid, or it has already been used.', 401);
         }
-        await recordMfaAttempt(parked.accountId, true);
+        await recordMfaSuccess(parked.accountId);
         const left = await recoveryCodesRemaining(parked.accountId);
         await recordLoginEvent(req, accountEmail, true, 'mfa_recovery_used');
         logger.info({ accountId: parked.accountId, left }, '[idp:auth] signed in with a two-factor recovery code');
-        await takeWebSession('mfa', uid);
-        await provider.interactionFinished(
-          req, res,
-          { login: { accountId: parked.accountId, remember: true } },
-          { mergeWithLastSubmission: false },
-        );
+        await afterCorrectCode();
         return;
       }
 
       // The stored secret exists but cannot be decrypted with the configured
-      // TOTP_ENCRYPTION_KEY (P1-4). Crucially, do NOT call recordMfaAttempt here:
+      // TOTP_ENCRYPTION_KEY (P1-4). Crucially, do NOT call claimMfaAttempt here:
       // this is a server misconfiguration, not a wrong code, and counting it was
       // exactly the mechanism that silently locked out every enrolled user five
       // attempts after a key change. Fail loudly, burn nothing.
@@ -308,9 +335,14 @@ export function interactionRouter(provider: Provider): Router {
         );
       }
 
+      // Reserve the attempt atomically BEFORE testing the code: the read-then-write counter this replaced let 18 parallel wrong codes all be checked
+      // against a limit of 5. A wrong code, a replayed one and a lost race all stay counted by this reservation.
+      if (!(await claimMfaAttempt(parked.accountId)).allowed) {
+        await recordLoginEvent(req, accountEmail, false, 'mfa_locked');
+        return rerender('Too many incorrect codes — try again in a few minutes.', 429);
+      }
       const matchedCounter = totp.secret ? verifyTotp(totp.secret, code) : null;
       if (matchedCounter === null) {
-        await recordMfaAttempt(parked.accountId, false);
         await recordLoginEvent(req, accountEmail, false, 'mfa_failed');
         return rerender('That code is not valid — try the current code from your app.', 401);
       }
@@ -321,12 +353,11 @@ export function interactionRouter(provider: Provider): Router {
       // Counted as a failed attempt on purpose: a resubmitted code is either a
       // replay attempt or a double-submit, and neither should get free retries.
       if (totp.lastCounter !== null && matchedCounter <= totp.lastCounter) {
-        await recordMfaAttempt(parked.accountId, false);
         await recordLoginEvent(req, accountEmail, false, 'mfa_replay');
         return rerender('That code has already been used — wait for your app to show the next one.', 401);
       }
 
-      const attemptResult = await recordMfaAttempt(parked.accountId, true, matchedCounter);
+      const attemptResult = await recordMfaSuccess(parked.accountId, matchedCounter);
       if (attemptResult.replay) {
         // Lost the race: another request claimed this counter between our
         // read of totp.lastCounter above and this UPDATE committing. Same
@@ -336,12 +367,7 @@ export function interactionRouter(provider: Provider): Router {
         return rerender('That code has already been used — wait for your app to show the next one.', 401);
       }
 
-      await takeWebSession('mfa', uid);
-      await provider.interactionFinished(
-        req, res,
-        { login: { accountId: parked.accountId, remember: true } },
-        { mergeWithLastSubmission: false },
-      );
+      await afterCorrectCode();
     } catch (err) {
       next(err);
     }
@@ -360,7 +386,7 @@ export function interactionRouter(provider: Provider): Router {
 
       if (!validateCsrf(req)) return rerender('Session expired, please try again.', 403);
 
-      const parked = await getWebSession<{ accountId: string }>('pwchange', uid);
+      const parked = await getWebSession<ParkedPasswordChange>('pwchange', uid);
       if (!parked) return rerender('This password-change session expired — sign in again.', 400);
 
       const pwParsed = PasswordChangeBodySchema.safeParse(req.body);
@@ -372,8 +398,13 @@ export function interactionRouter(provider: Provider): Router {
       await completePasswordChange(parked.accountId, await hashPassword(password));
       await takeWebSession('pwchange', uid); // consume only after success
 
-      // Password set — continue to the MFA step if enrolled, else finish.
-      await proceedAfterPassword(provider, req, res, uid, clientName, parked.accountId);
+      // Password set. When the second factor was already proved earlier in this very sign-in, finish; otherwise continue as for any sign-in
+      // (the code step if two-factor is on, the "this application needs two-factor" refusal, or finish).
+      if (parked.mfaVerified) {
+        await finishLogin(provider, req, res, parked.accountId, AMR_MFA);
+        return;
+      }
+      await proceedAfterPassword(provider, req, res, uid, clientName, parked.accountId, String(params.client_id));
     } catch (err) {
       next(err);
     }

@@ -5,11 +5,10 @@
  * and mirror environments set nothing). Every secret and address is explicit: there are no fallbacks, a malformed list is a startup error, and the
  * production safety check (assertProdSafeDefaults) covers these clients exactly like the built-in ones (no dev secret, no localhost address).
  *
- *   PRODUCT_CLIENTS_JSON  [{ "client_id", "client_secret", "redirect_uris": [...], "post_logout_redirect_uris": [...], "name", "backchannel_logout_uri"?, "health_uri"? }]
+ *   PRODUCT_CLIENTS_JSON  [{ "client_id", "client_secret", "redirect_uris": [...], "post_logout_redirect_uris": [...], "name", "backchannel_logout_uri"? }]
  *   PRODUCT_APPS_JSON     [{ "rp", "label", "name", "url" }]   one launcher tile per application (rp = the client id)
  *   MOS_ENABLED=true      also registers the client "mos" (MOS_CLIENT_SECRET, MOS_REDIRECT_URIS, MOS_LOGOUT_URIS, all required) and, when MOS_PORTAL_URL is set,
- *                         its tile; MOS_BACKCHANNEL_LOGOUT_URI (optional) is where it is told that someone signed out; MOS_HEALTH_URL (optional) is
- *                         probed for the System page; see config.ts and portal/catalog.ts
+ *                         its tile; MOS_BACKCHANNEL_LOGOUT_URI (optional) is where it is told that someone signed out; see config.ts and portal/catalog.ts
  */
 
 export interface ProductClient {
@@ -21,9 +20,24 @@ export interface ProductClient {
   name: string;
   /** Where this IdP POSTs a signed logout token when the person's SSO session ends (server to server, so loopback is fine). Optional. */
   backchannel_logout_uri?: string;
-  /** An address the IdP probes (GET, server to server) to show on its System page whether the application answers. Optional. */
-  health_uri?: string;
+  /**
+   * The roles this application has, administered from the console and delivered in the `app_roles` claim (KUP book 7.9).
+   * Seeded add-only: a role removed from this list is NOT removed from the catalogue, and a role added in the console is not removed here.
+   */
+  roles: ProductRole[];
 }
+
+export interface ProductRole {
+  name: string;
+  label: string;
+}
+
+/** What a product client may ask for. `app_roles` is its own scope so a client that does not want roles never receives them. */
+export const PRODUCT_CLIENT_SCOPE = 'openid profile email app_roles';
+/** The scope product clients had before `app_roles` existed; a stored row holding exactly this is upgraded at boot. */
+export const PRODUCT_CLIENT_LEGACY_SCOPE = 'openid profile email';
+
+const ROLE_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 
 export interface ProductTile {
   rp: string;
@@ -52,6 +66,21 @@ function parseList(raw: string | undefined, variable: string): unknown[] {
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
 const isTextList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
 
+function parseRoles(value: unknown, where: string): ProductRole[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`${where}: roles must be a list of { name, label }`);
+  const seen = new Set<string>();
+  return value.map((entry, i) => {
+    const r = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const at = `${where}.roles[${i}]`;
+    if (!isText(r.name) || !ROLE_RE.test(r.name)) throw new Error(`${at}: name must be lower-case letters, digits, "-" or "_" (2 to 64 characters)`);
+    if (seen.has(r.name)) throw new Error(`${at}: role "${r.name}" is listed twice`);
+    seen.add(r.name);
+    if (r.label !== undefined && (!isText(r.label) || r.label.length > 80)) throw new Error(`${at}: label must be text of at most 80 characters`);
+    return { name: r.name, label: typeof r.label === 'string' ? r.label : r.name };
+  });
+}
+
 export function parseProductClients(raw: string | undefined): ProductClient[] {
   const seen = new Set<string>();
   return parseList(raw, 'PRODUCT_CLIENTS_JSON').map((entry, i) => {
@@ -68,18 +97,16 @@ export function parseProductClients(raw: string | undefined): ProductClient[] {
     if (c.backchannel_logout_uri !== undefined && !(isText(c.backchannel_logout_uri) && /^https?:\/\//i.test(c.backchannel_logout_uri))) {
       throw new Error(`${where}: backchannel_logout_uri must be an http(s) address`);
     }
-    if (c.health_uri !== undefined && !(isText(c.health_uri) && /^https?:\/\//i.test(c.health_uri))) {
-      throw new Error(`${where}: health_uri must be an http(s) address`);
-    }
+    const roles = parseRoles(c.roles, where);
     return {
       client_id: c.client_id,
       client_secret: c.client_secret,
-      scope: 'openid profile email',
+      scope: PRODUCT_CLIENT_SCOPE,
       redirect_uris: c.redirect_uris,
       post_logout_redirect_uris: c.post_logout_redirect_uris,
       name: c.name,
+      roles,
       ...(c.backchannel_logout_uri !== undefined ? { backchannel_logout_uri: c.backchannel_logout_uri } : {}),
-      ...(c.health_uri !== undefined ? { health_uri: c.health_uri } : {}),
     };
   });
 }

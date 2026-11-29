@@ -210,9 +210,36 @@ export async function checkMfaLockout(userId: string): Promise<{ locked: boolean
   return { locked: Boolean(until && new Date(until) > new Date()) };
 }
 
-/** Call after every verifyTotp() check, success or failure — shared by the
- *  login MFA step and self-service enroll/disable (auth/totp.ts has no state
- *  of its own to track attempts against).
+/**
+ * Reserve ONE code attempt for this account, atomically, BEFORE the code is checked. Returns `{ allowed: false }` while the account is locked.
+ *
+ * This replaces "read the counter, check the code, write counter + 1". That read-modify-write let any number of parallel requests all read the
+ * same old count and all be checked before the first write landed: 18 simultaneous wrong codes were all evaluated (the counter ended at 6, and the
+ * limit is 5), so the five-attempt lock did not bound a parallel guesser at all. Here the check, the increment and the lock are ONE statement, so
+ * the account allows exactly MFA_LOCKOUT_THRESHOLD attempts per window however the requests interleave, and the sixth is refused whatever the timing.
+ *
+ * A window that has fully elapsed starts again at 1 (a stale count must not re-lock the next typo). A correct code calls recordMfaSuccess, which
+ * puts the counter back to 0. Callers must reserve immediately before verifying, and not for refusals that never test a code (an unreadable
+ * secret, a malformed form): those must burn nothing.
+ */
+export async function claimMfaAttempt(userId: string): Promise<{ allowed: boolean }> {
+  const { rowCount } = await pool.query(
+    `UPDATE idp_users
+        SET mfa_failed_attempts = CASE WHEN mfa_locked_until IS NOT NULL AND mfa_locked_until <= NOW() THEN 1 ELSE mfa_failed_attempts + 1 END,
+            mfa_locked_until = CASE
+              WHEN (CASE WHEN mfa_locked_until IS NOT NULL AND mfa_locked_until <= NOW() THEN 1 ELSE mfa_failed_attempts + 1 END) >= $2
+              THEN NOW() + make_interval(mins => $3::int)
+              ELSE NULL END,
+            updated_at = NOW()
+      WHERE id = $1 AND (mfa_locked_until IS NULL OR mfa_locked_until <= NOW())`,
+    [userId, MFA_LOCKOUT_THRESHOLD, MFA_LOCKOUT_MINUTES],
+  );
+  return { allowed: (rowCount ?? 0) > 0 };
+}
+
+/** Call after a CORRECT code (an attempt reserved with claimMfaAttempt just before it) — shared by the
+ *  login MFA step and self-service enroll/disable/regenerate (auth/totp.ts has no state of its own to track attempts against).
+ *  A WRONG code needs no call: the reservation already counted it.
  *
  *  Returns { replay: true } when usedCounter was supplied but had already been
  *  claimed by a concurrent request by the time this UPDATE ran — see the
@@ -220,48 +247,29 @@ export async function checkMfaLockout(userId: string): Promise<{ locked: boolean
  *  treat replay:true as a failed attempt; the caller's own pre-check
  *  (comparing against a value read moments earlier) is a cheap fast path, not
  *  a substitute for this atomic gate. */
-export async function recordMfaAttempt(userId: string, success: boolean, usedCounter?: number): Promise<{ replay: boolean }> {
-  if (success) {
-    // The replay high-water mark advances in the SAME statement that clears the
-    // failure counter, so there is no window in which a code is accepted but its
-    // counter is not yet burned. The WHERE clause is the actual replay guard —
-    // two concurrent requests racing to accept the same still-valid code (the
-    // ±1 step window in verifyTotp keeps a code valid for up to ~90s) both read
-    // the same pre-update totp_last_counter, but only the one whose UPDATE
-    // commits first can satisfy "$2 > totp_last_counter"; the second sees
-    // rowCount 0 and must be told replay:true instead of silently succeeding.
-    const result = await pool.query(
-      `UPDATE idp_users
-          SET mfa_failed_attempts = 0,
-              mfa_locked_until = NULL,
-              totp_last_counter = $2::bigint,
-              updated_at = NOW()
-        WHERE id = $1
-          AND ($2::bigint IS NULL OR totp_last_counter IS NULL OR $2::bigint > totp_last_counter)`,
-      [userId, usedCounter ?? null],
-    );
-    if ((usedCounter ?? null) !== null && result.rowCount === 0) {
-      return { replay: true };
-    }
-    return { replay: false };
-  }
-  const { rows } = await pool.query<{ mfa_failed_attempts: number; mfa_locked_until: Date | null }>(
-    'SELECT mfa_failed_attempts, mfa_locked_until FROM idp_users WHERE id = $1',
-    [userId],
+export async function recordMfaSuccess(userId: string, usedCounter?: number): Promise<{ replay: boolean }> {
+  // The replay high-water mark advances in the SAME statement that clears the
+  // failure counter, so there is no window in which a code is accepted but its
+  // counter is not yet burned. The WHERE clause is the actual replay guard —
+  // two concurrent requests racing to accept the same still-valid code (the
+  // ±1 step window in verifyTotp keeps a code valid for up to ~90s) both read
+  // the same pre-update totp_last_counter, but only the one whose UPDATE
+  // commits first can satisfy "$2 > totp_last_counter"; the second sees
+  // rowCount 0 and must be told replay:true instead of silently succeeding.
+  //
+  // COALESCE: a success that carries no counter (a recovery code, the enrolment confirmation) must leave the mark where it is. It used to write
+  // NULL, which erased it, so an authenticator code used a moment before a recovery-code sign-in could be replayed inside its ~90 second window.
+  const result = await pool.query(
+    `UPDATE idp_users
+        SET mfa_failed_attempts = 0,
+            mfa_locked_until = NULL,
+            totp_last_counter = COALESCE($2::bigint, totp_last_counter),
+            updated_at = NOW()
+      WHERE id = $1
+        AND ($2::bigint IS NULL OR totp_last_counter IS NULL OR $2::bigint > totp_last_counter)`,
+    [userId, usedCounter ?? null],
   );
-  // Same fix as authenticateLocal's password lockout in this file: once a
-  // lockout window has fully elapsed, start a fresh window instead of
-  // incrementing the stale prior count, or the next failed MFA attempt would
-  // instantly re-lock the account for another full window, indefinitely.
-  const until = rows[0]?.mfa_locked_until;
-  const priorLockExpired = Boolean(until && new Date(until) <= new Date());
-  const failed = priorLockExpired ? 1 : (rows[0]?.mfa_failed_attempts ?? 0) + 1;
-  const lockedUntil = failed >= MFA_LOCKOUT_THRESHOLD ? new Date(Date.now() + MFA_LOCKOUT_MINUTES * 60_000) : null;
-  await pool.query(
-    'UPDATE idp_users SET mfa_failed_attempts = $2, mfa_locked_until = $3, updated_at = NOW() WHERE id = $1',
-    [userId, failed, lockedUntil],
-  );
-  return { replay: false };
+  return { replay: (usedCounter ?? null) !== null && result.rowCount === 0 };
 }
 
 /**
@@ -485,14 +493,20 @@ export async function authenticateLocal(
     // Without this, the counter never resets on its own (only a SUCCESSFUL
     // login clears it), so the very next typo after a lockout expires would
     // instantly re-lock the account for another full window, indefinitely.
-    const priorLockExpired = Boolean(row.locked_until && new Date(row.locked_until) <= new Date());
-    const failed = priorLockExpired ? 1 : row.failed_logins + 1;
-    const lockUntil = getBool('lockout.enabled') && failed >= lockoutThreshold() && mayLockAccount
-      ? new Date(Date.now() + lockoutMinutes() * 60_000)
-      : null;
+    //
+    // The count and the lock are computed INSIDE the statement from the row's current values: "read failed_logins, add one in JavaScript,
+    // write it back" lost updates under parallel guesses (N simultaneous wrong passwords counted once), so the row lock never tripped for
+    // a parallel guesser. `$4` is "this failure is allowed to set a hard lock" (lockout enabled and the failures are concentrated).
     await pool.query(
-      `UPDATE idp_users SET failed_logins = $2, locked_until = $3, updated_at = NOW() WHERE id = $1`,
-      [row.id, failed, lockUntil],
+      `UPDATE idp_users
+          SET failed_logins = CASE WHEN locked_until IS NOT NULL AND locked_until <= NOW() THEN 1 ELSE failed_logins + 1 END,
+              locked_until = CASE
+                WHEN $4::boolean AND (CASE WHEN locked_until IS NOT NULL AND locked_until <= NOW() THEN 1 ELSE failed_logins + 1 END) >= $2
+                THEN NOW() + make_interval(mins => $3::int)
+                ELSE NULL END,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [row.id, lockoutThreshold(), lockoutMinutes(), getBool('lockout.enabled') && mayLockAccount],
     );
     return { ok: false, reason: 'bad_password' };
   }

@@ -7,19 +7,12 @@
 // Why a list and not `--audit-level`: a plain level gate turns red on an advisory that has NO fixed version published, and then gets
 // switched off for everything. This keeps the gate on and makes each exception explicit and dated.
 //
-// Usage: node scripts/audit-gate.mjs   (from backend; needs network access to the npm registry)
+// Usage: node scripts/audit-gate.mjs   (from SSO/backend; needs network access to the npm registry)
 import { spawnSync } from 'node:child_process';
 
 const ACCEPTED = [
-  {
-    ghsa: 'GHSA-vfj7-8cjw-p6xm',
-    package: 'braces',
-    until: '2027-01-31',
-    reason:
-      'Denial of service through deeply nested glob patterns. No fixed version exists (braces 3.0.3 is the latest). It is reached only through ' +
-      'http-proxy-middleware -> micromatch, which SSO uses for the GMS gateway with fixed, code-defined paths; no request can supply a pattern. ' +
-      'Revisit when braces publishes a fix or the gateway no longer needs http-proxy-middleware.',
-  },
+  // Empty on purpose. The only entry (zod GHSA-mrhx-c7xc-m3w5, due 2026-11-30) was removed on 2026-11-29 when SSO moved to zod 4.6.7, which carries the fix.
+  // Add an entry only with a written reason and an expiry date.
 ];
 
 const res = spawnSync('npm', ['audit', '--omit=dev', '--json'], { encoding: 'utf8', shell: process.platform === 'win32', maxBuffer: 32 * 1024 * 1024 });

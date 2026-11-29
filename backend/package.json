@@ -46,7 +46,10 @@
     "env:verify:mirror": "node scripts/run-with-env.cjs mirror tsx scripts/verify-prod-env.ts",
     "client:uris": "tsx scripts/update-client-redirect-uris.ts",
     "client:uris:mirror": "node scripts/run-with-env.cjs mirror tsx scripts/update-client-redirect-uris.ts",
-    "client:uris:prod": "node scripts/run-with-env.cjs production tsx scripts/update-client-redirect-uris.ts"
+    "client:uris:prod": "node scripts/run-with-env.cjs production tsx scripts/update-client-redirect-uris.ts",
+    "sdk:check": "node ../../kup/tools/sdk-sync.mjs --check src/sdk",
+    "sdk:sync": "node ../../kup/tools/sdk-sync.mjs --sync .",
+    "test:provider": "tsx --test \"tests-provider/*.test.ts\""
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -65,7 +68,7 @@
     "pino-roll": "^4.0.0",
     "rate-limit-redis": "^4.3.1",
     "swagger-ui-express": "^5.0.1",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

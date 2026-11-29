@@ -1,0 +1,13 @@
+DROP TRIGGER IF EXISTS idp_group_roles_del_events_t ON idp_client_group_roles;
+DROP TRIGGER IF EXISTS idp_group_roles_ins_events_t ON idp_client_group_roles;
+DROP TRIGGER IF EXISTS idp_user_roles_del_events_t ON idp_client_user_roles;
+DROP TRIGGER IF EXISTS idp_user_roles_ins_events_t ON idp_client_user_roles;
+DROP TRIGGER IF EXISTS idp_users_events_t ON idp_users;
+DROP FUNCTION IF EXISTS idp_group_roles_del_events();
+DROP FUNCTION IF EXISTS idp_group_roles_ins_events();
+DROP FUNCTION IF EXISTS idp_user_roles_del_events();
+DROP FUNCTION IF EXISTS idp_user_roles_ins_events();
+DROP FUNCTION IF EXISTS idp_users_events();
+DROP FUNCTION IF EXISTS idp_emit_event(text, text, jsonb);
+DROP FUNCTION IF EXISTS idp_uuidv7();
+DROP TABLE IF EXISTS event_log;

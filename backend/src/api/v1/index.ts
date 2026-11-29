@@ -12,6 +12,9 @@ import { adminMutationsRouter } from './admin-mutations.router.js';
 import { csrfRouter, publicRouter, settingsAdminRouter } from './settings.router.js';
 import { systemRouter } from './system.router.js';
 import { clientsRouter } from './clients.router.js';
+import { appRolesRouter } from './app-roles.router.js';
+import { internalDirectoryRouter } from './internal-directory.router.js';
+import { identityEventsRouter } from './identity-events.router.js';
 import { usersBulkRouter } from './users-bulk.router.js';
 import { activityRouter } from './activity.router.js';
 import { licensesAdminRouter, licensesPublicRouter } from './licenses.router.js';
@@ -68,6 +71,13 @@ export function apiV1Router(provider: Provider): Router {
 
   // Users: CSV export and bulk actions (ahead of admin.router so /export and /bulk are not read as a user id)
   router.use('/admin/users', usersBulkRouter());
+
+  // For systems, authenticated as services (short-lived tokens for the IdP resource): the directory, and the identity event feed (GET /api/v1/events)
+  router.use('/internal/directory', internalDirectoryRouter());
+  router.use('/', identityEventsRouter());
+
+  // Application roles for product clients (who holds which role; ahead of the generic /admin routers)
+  router.use('/admin/app-roles', appRolesRouter());
 
   // Relying-party management (its GET / supersedes the old read-only list; GET /:clientId/users still falls through to admin.router)
   router.use('/admin/clients', clientsRouter());

@@ -1,0 +1,12 @@
+{
+  "version": "0.1.0",
+  "hash": "8a6ee94cf75a6848cb03d9a5789ca7105713e580a7bdb06914457aa3a6e1de08",
+  "files": [
+    "audit-chain/index.ts",
+    "errors/index.ts",
+    "events/index.ts",
+    "index.ts",
+    "readiness/index.ts",
+    "service-auth/index.ts"
+  ]
+}

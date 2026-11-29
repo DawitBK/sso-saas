@@ -14,7 +14,6 @@ import { IDP_CONFIG } from "../config.js";
 import { logger } from "../logging/logger.js";
 import { pool } from "../db/pool.js";
 import { revokeAllSessions } from "../auth/revoke.js";
-import { isRoleManagedClient, managedCatalog, type ManagedClientCatalog } from "../auth/app-roles.js";
 import { writeAudit } from "./audit.js";
 import {
   listDmsRoleNames,
@@ -55,16 +54,13 @@ export async function roleCatalog(): Promise<{
   dmsRoles: string[];
   gmsRoles: string[];
   gmsOfficeScopedRoles: string[];
-  /** Every other application managed from the console, with the roles it offers (the Users list's role filter draws one group per application). */
-  appRoles: ManagedClientCatalog[];
 }> {
-  const [dmsRoles, gmsRoles, gmsOfficeScopedRoles, appRoles] = await Promise.all([
+  const [dmsRoles, gmsRoles, gmsOfficeScopedRoles] = await Promise.all([
     listDmsRoleNames(),
     listGmsRoleNames(),
     listGmsOfficeScopedRoleNames(),
-    managedCatalog(),
   ]);
-  return { dmsRoles, gmsRoles, gmsOfficeScopedRoles, appRoles };
+  return { dmsRoles, gmsRoles, gmsOfficeScopedRoles };
 }
 
 /** The apps a group can be entitled to. Derived from portal/catalog.ts's APP_REGISTRY, the
@@ -227,8 +223,8 @@ export async function getAccess(
  * Live, authoritative status of the user INSIDE each app — read straight from the
  * app's own database. SSO's assignment is applied at EVERY sign-in, not only the first:
  * for DMS, SSO's list wins unless a DMS administrator edited the roles inside DMS and
- * SSO's list is unchanged since (rules R1-R4 in the DMS edition's SSO-DMS-SYNC-AND-CONFLICT-RULES
- * document); saving access signs the person out when something changed.
+ * SSO's list is unchanged since (rules R1-R4 in DMS/Documentations/SSO-DMS-SYNC-AND-
+ * CONFLICT-RULES.md); saving access signs the person out when something changed.
  */
 // `id` is the app's OWN primary key for this user (DMS's UUID / GMS's bigint,
 // stringified) — needed so callers can address DMS's internal permissions API
@@ -900,8 +896,6 @@ export interface ClientUserSummary {
   isActive: boolean;
   lastLoginAt: string | null;
   matchedGroups: string[];
-  /** For an application managed from the console: the roles the person holds in it (empty for every other client). */
-  roles: string[];
 }
 
 /**
@@ -919,37 +913,6 @@ export interface ClientUserSummary {
 export async function usersEntitledToClient(
   clientId: string,
 ): Promise<ClientUserSummary[]> {
-  // An application managed from the console (auth/app-roles.ts) is reached by holding one of its roles, so those are the people.
-  if (await isRoleManagedClient(clientId)) {
-    const { rows } = await pool.query<{
-      id: string;
-      email: string;
-      given_name: string;
-      family_name: string;
-      is_active: boolean;
-      last_login_at: string | null;
-      roles: string[];
-    }>(
-      `SELECT u.id, u.email, u.given_name, u.family_name, u.is_active, u.last_login_at,
-              array_agg(g.role_name ORDER BY g.role_name) AS roles
-         FROM idp_users u
-         JOIN idp_client_user_roles g ON g.email = lower(u.email) AND g.client_id = $1
-        WHERE NOT u.is_platform_admin
-        GROUP BY u.id, u.email, u.given_name, u.family_name, u.is_active, u.last_login_at
-        ORDER BY u.email ASC`,
-      [clientId],
-    );
-    return rows.map((r) => ({
-      id: r.id,
-      email: r.email,
-      givenName: r.given_name,
-      familyName: r.family_name,
-      isActive: r.is_active,
-      lastLoginAt: r.last_login_at,
-      matchedGroups: [],
-      roles: r.roles,
-    }));
-  }
   const { rows: entitlementRows } = await pool.query<{ group_dn: string }>(
     "SELECT group_dn FROM idp_app_entitlements WHERE relying_party = $1",
     [clientId],
@@ -987,7 +950,6 @@ export async function usersEntitledToClient(
       isActive: r.is_active,
       lastLoginAt: r.last_login_at,
       matchedGroups: [],
-      roles: [],
     }));
   }
 
@@ -1018,6 +980,5 @@ export async function usersEntitledToClient(
     isActive: r.is_active,
     lastLoginAt: r.last_login_at,
     matchedGroups: r.matched_groups,
-    roles: [],
   }));
 }

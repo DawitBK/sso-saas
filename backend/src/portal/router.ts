@@ -23,7 +23,7 @@ import { revokeGmsSessionsByEmail } from '../bridge/gms.js';
 import { notifyAppLogouts, notifyDmsLogout } from '../auth/logout-notify.js';
 import { revokeAllSessions } from '../auth/revoke.js';
 import {
-  checkMfaLockout, getTotpState, enableTotp, disableTotp, recordMfaAttempt,
+  checkMfaLockout, claimMfaAttempt, getTotpState, enableTotp, disableTotp, recordMfaSuccess,
   canSelfChangePassword, verifyCurrentPassword, completePasswordChange,
 } from '../auth/local-users.js';
 import { generateTotpSecret, verifyTotp, otpauthUri } from '../auth/totp.js';
@@ -32,6 +32,7 @@ import { hashPassword } from '../auth/password.js';
 import { writeAudit } from '../admin/audit.js';
 import { createFlowBinding, flowBindingMatches, flowBindingCookieOptions } from '../auth/flow-binding.js';
 import { setLogoutIntent } from '../auth/logout-intent.js';
+import { cookieValues } from '../http/cookies.js';
 
 const CLIENT_ID = 'portal';
 const ISS = IDP_CONFIG.issuer.replace(/\/$/, '');
@@ -48,6 +49,7 @@ const clientSecret = IDP_CONFIG.clientSeed.find((c) => c.client_id === CLIENT_ID
  */
 interface Pending { verifier: string; nonce: string; bindingHash: string }
 const PENDING_TTL_MS = 10 * 60_000;
+const ALREADY_ENROLLED_MESSAGE = 'Two-factor sign-in is already on for this account. To set up a different authenticator, turn it off first (that needs a current code) and then set it up again.';
 /** Scoped to the callback path only, so it is never sent to any other route. */
 const PORTAL_BIND_COOKIE = 'idp_portal_bind';
 const PORTAL_BIND_PATH = `${IDP_CONFIG.publicBasePath}/portal/callback`;
@@ -59,16 +61,6 @@ const b64url = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/
  * ALL values so the session lookup can try each — a dead stale cookie must never
  * shadow the live one (it caused an infinite login↔portal redirect loop).
  */
-function cookieValues(req: Request, name: string): string[] {
-  const h = req.headers.cookie;
-  if (!h) return [];
-  const out: string[] = [];
-  for (const part of h.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === name) out.push(decodeURIComponent(part.slice(i + 1).trim()));
-  }
-  return out;
-}
 
 async function sessionFromRequest(req: Request): Promise<PortalSession | undefined> {
   for (const v of cookieValues(req, 'idp_portal')) {
@@ -205,7 +197,7 @@ export function portalRouter(): Router {
       const session = await sessionFromRequest(req);
       if (!session) return res.redirect('/portal/login');
       const isAdmin = session.groups.includes(IDP_CONFIG.adminGroup);
-      const allow = await entitled(session.groups, session.email);
+      const allow = await entitled(session.groups);
       const apps = catalog().filter((a) => allow.has(a.rp));
       // Admins get the console as a first-class tile, not just a corner link.
       if (isAdmin) apps.push(adminTile());
@@ -309,6 +301,12 @@ export function portalRouter(): Router {
       const found = await sessionWithKeyFromRequest(req);
       if (!found) return res.redirect('/portal/login');
       if (!validateSecurityCsrf(req)) return res.redirect('/portal/security');
+      // Two-factor already on: a new authenticator may only replace it after the current one is turned off with a current code. Without this a
+      // stolen portal cookie could enrol its own authenticator over the owner's and lock the owner out (or take the account's second factor).
+      if ((await getTotpState(found.session.accountId)).enabled) {
+        await renderSecurity(res, found.session, found.key, { error: ALREADY_ENROLLED_MESSAGE, status: 409 });
+        return;
+      }
       const secret = generateTotpSecret();
       await setWebSession('totp_enroll', found.session.accountId, { secret }, 10 * 60_000);
       await renderSecurity(res, found.session, found.key, { pending: { secret, uri: otpauthUri(found.session.email, secret) } });
@@ -325,6 +323,12 @@ export function portalRouter(): Router {
       const pending = await getWebSession<{ secret: string }>('totp_enroll', session.accountId);
       const code = String(req.body?.code ?? '');
       if (!pending) return res.redirect('/portal/security');
+      // Same rule as /totp/start, checked again here because the pending secret may have been created before two-factor was switched on in another tab.
+      if ((await getTotpState(session.accountId)).enabled) {
+        await dropWebSession('totp_enroll', session.accountId);
+        await renderSecurity(res, session, key, { error: ALREADY_ENROLLED_MESSAGE, status: 409 });
+        return;
+      }
 
       const lockout = await checkMfaLockout(session.accountId);
       if (lockout.locked) {
@@ -336,9 +340,16 @@ export function portalRouter(): Router {
         return;
       }
 
+      if (!(await claimMfaAttempt(session.accountId)).allowed) {
+        await renderSecurity(res, session, key, {
+          pending: { secret: pending.secret, uri: otpauthUri(session.email, pending.secret) },
+          error: 'Too many incorrect codes — try again in a few minutes.',
+          status: 429,
+        });
+        return;
+      }
       const matchedCounter = verifyTotp(pending.secret, code);
       if (matchedCounter === null) {
-        await recordMfaAttempt(session.accountId, false);
         await renderSecurity(res, session, key, {
           pending: { secret: pending.secret, uri: otpauthUri(session.email, pending.secret) },
           error: 'That code is not valid — try the current code from your app.',
@@ -346,7 +357,7 @@ export function portalRouter(): Router {
         });
         return;
       }
-      await recordMfaAttempt(session.accountId, true);
+      await recordMfaSuccess(session.accountId);
       // The confirmation code's counter becomes the initial replay high-water
       // mark, so the code just used to enroll cannot be immediately replayed at
       // the login MFA prompt — the two are seconds apart and share the ±1 window.
@@ -387,10 +398,13 @@ export function portalRouter(): Router {
         return;
       }
 
+      if (!(await claimMfaAttempt(session.accountId)).allowed) {
+        await renderSecurity(res, session, key, { error: 'Too many incorrect codes — try again in a few minutes.', status: 429 });
+        return;
+      }
       const matchedCounter = totp.enabled && totp.secret ? verifyTotp(totp.secret, code) : null;
       const replayed = matchedCounter !== null && totp.lastCounter !== null && matchedCounter <= totp.lastCounter;
       if (matchedCounter === null || replayed) {
-        await recordMfaAttempt(session.accountId, false);
         await renderSecurity(res, session, key, {
           error: replayed
             ? 'That code has already been used — wait for your app to show the next one.'
@@ -399,7 +413,7 @@ export function portalRouter(): Router {
         });
         return;
       }
-      const attemptResult = await recordMfaAttempt(session.accountId, true, matchedCounter);
+      const attemptResult = await recordMfaSuccess(session.accountId, matchedCounter);
       if (attemptResult.replay) {
         await renderSecurity(res, session, key, {
           error: 'That code has already been used — wait for your app to show the next one.',
@@ -432,17 +446,20 @@ export function portalRouter(): Router {
         await renderSecurity(res, session, key, { error: 'Turn on two-factor auth first; recovery codes belong to your authenticator.', status: 400 });
         return;
       }
+      if (!(await claimMfaAttempt(session.accountId)).allowed) {
+        await renderSecurity(res, session, key, { error: 'Too many incorrect codes — try again in a few minutes.', status: 429 });
+        return;
+      }
       const matchedCounter = totp.secret ? verifyTotp(totp.secret, code) : null;
       const replayed = matchedCounter !== null && totp.lastCounter !== null && matchedCounter <= totp.lastCounter;
       if (matchedCounter === null || replayed) {
-        await recordMfaAttempt(session.accountId, false);
         await renderSecurity(res, session, key, {
           error: replayed ? 'That code has already been used — wait for your app to show the next one.' : 'Enter a valid current code to create new recovery codes.',
           status: 400,
         });
         return;
       }
-      const attempt = await recordMfaAttempt(session.accountId, true, matchedCounter);
+      const attempt = await recordMfaSuccess(session.accountId, matchedCounter);
       if (attempt.replay) {
         await renderSecurity(res, session, key, { error: 'That code has already been used — wait for your app to show the next one.', status: 400 });
         return;

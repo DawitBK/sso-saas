@@ -21,6 +21,9 @@ no prior context on how other applications integrate.
 11. [Security requirements](#11-security-requirements-non-negotiable)
 12. [What must stay outside SSO](#12-what-must-stay-outside-sso)
 13. [Onboarding checklist](#13-onboarding-checklist)
+14. [Service-to-service: systems that authenticate as themselves](#14-service-to-service-systems-that-authenticate-as-themselves)
+15. [Two-factor per application, and the `amr` claim](#15-two-factor-per-application-and-the-amr-claim)
+16. [The identity event feed](#16-the-identity-event-feed)
 
 ---
 
@@ -126,7 +129,7 @@ administer it yourself, register:
 
 **Public clients are not supported by this IdP.** Every client is registered as a
 confidential client that authenticates at the token endpoint with
-`client_secret_post` (`backend/src/oidc/clients.ts`, `loadClients`); there
+`client_secret_post` (`SSO/backend/src/oidc/clients.ts`, `loadClients`); there
 is no way to register `token_endpoint_auth_method: none` through configuration.
 A browser-only SPA with no backend able to hold a secret therefore cannot be
 onboarded as-is: put a small server-side component (a backend-for-frontend) in
@@ -141,7 +144,7 @@ while the stored secret is still a development default. After that, editing the
 environment does not change an existing client: SSO logs an
 `[idp:clients:WARN]` line at boot while the stored and configured addresses
 differ. Apply the new addresses with `npm run client:uris` (dry run) and
-`npm run client:uris -- --apply` in `backend`, then restart SSO.
+`npm run client:uris -- --apply` in `SSO/backend`, then restart SSO.
 
 A production deployment must use real, non-`localhost` redirect URIs and
 a real generated secret — never ship a placeholder or development
@@ -157,8 +160,8 @@ and get that tile added at the same time you register the client so the
 two don't drift out of sync.
 
 In this IdP the two steps are exactly **two list entries**: the client in
-`backend/src/config.ts` (`clientSeed`) and the tile in
-`backend/src/portal/catalog.ts` (`APP_REGISTRY`). The admin console's
+`SSO/backend/src/config.ts` (`clientSeed`) and the tile in
+`SSO/backend/src/portal/catalog.ts` (`APP_REGISTRY`). The admin console's
 "App access" list is derived from `APP_REGISTRY`, so it needs no third edit (it
 used to be a separate hand-kept list; that was merged on 2026-10-04). An app with
 its own roles also needs role code on the IdP side.
@@ -342,7 +345,21 @@ duplicate the same mapping logic. Use this when you'd rather the mapping
 live in one shared place, or when multiple systems need to agree on the
 same coarse role for the same user.
 
-Either is a valid choice for a new integration. If you want option B, ask
+**C. The generic `app_roles` claim (new systems; no IdP code).** A product client
+(section 4) lists its roles in its registration entry
+(`"roles":[{"name":"shop-editor","label":"Editor"}]`). They are seeded add-only into the
+role catalogue; an administrator grants them to people (or maps a directory group to a role)
+through `PUT /api/v1/admin/app-roles/<client>/users/<email>` (the console has an **Application roles** panel for the per-person grants, on the user page next to App access; it is hidden for the platform administrator, who can never be granted one) and
+`.../group-mappings`; and the id_token carries
+`https://idp.examplecorp.com/app_roles` (scope `app_roles`, which every product client has) with
+the roles of **your application only**: another application's grants never appear in your token,
+and yours never in theirs. Order of resolution: explicit grant, else the roles mapped from the
+person's groups, else an empty list ("no role here": give the lowest role or refuse). If the lookup
+fails the claim is **omitted**, never defaulted, so treat a missing claim as "unknown", not as
+"no role". A demotion ends the person's sessions, so it takes effect at once. Tested end to end
+against the real token endpoint in `tests-provider/app-roles-claim.test.ts`.
+
+Either A, B or C is a valid choice for a new integration. If you want option B, ask
 the IdP administrator to add your claim (namespaced consistently with any
 others already configured) and a mapping table for it; if you'd rather
 own it entirely, option A requires nothing from the IdP side beyond the
@@ -450,3 +467,54 @@ public — do not put it behind SSO.
       password if the schema requires one).
 - [ ] Call the app's existing token/session-issuance function — do not
       build a second one.
+
+---
+
+## 14. Service-to-service: systems that authenticate as themselves
+
+When a system (not a person) calls another, it uses a **service client** and the OAuth
+`client_credentials` grant, never a shared key. Facts, all proved by `tests-provider/service-tokens.test.ts`:
+
+- Register it in `PRODUCT_SERVICES_JSON` (ids start `svc-`, secret of at least 32 characters, `allowed_cidrs`
+  naming where it may call from, `grants` per resource). A new system's own resource and scopes are declared in
+  `PRODUCT_RESOURCES_JSON`. Resource ids look like `urn:examplecorp:resource:<system>`; scopes like
+  `<system>:<thing>.<action>`. Both lists are seeded add-only: a grant an administrator removed stays removed.
+- Ask for **one resource and the scopes you need**: `POST /token` with `grant_type=client_credentials`,
+  `client_id`, `client_secret`, `resource`, `scope` (form-encoded, `client_secret_post`). No scope, no resource, two
+  resources, an ungranted scope or an unknown resource are all refused; the token never carries more than was granted.
+- The answer is a signed JWT (`typ: at+jwt`, RS256, `kid`), lifetime 300 s for the IdP and the Hub, 600 s otherwise
+  (per resource), no refresh token. Claims: `iss`, `sub` = `client_id` = your `svc-` id, `aud` = the resource,
+  `scope`, `iat`, `exp`, `jti`. The shape is a contract: `kup/docs/standards/schemas/service-token.schema.json`.
+- A request from an address outside `allowed_cidrs`, a wrong secret and a switched-off client all read exactly
+  the same (`invalid_client`). Removing a grant stops new tokens at once; a token already issued works until it expires
+  (at most 600 s; the documented window).
+- To **verify** tokens in your own system use the KUP SDK (`kup/sdk`, copied into your repository with
+  `sdk-sync.mjs`): `createServiceTokenVerifier` and `requireScope('your-system:thing.read')`. It checks `typ`, `alg`,
+  `kid`, signature, issuer, audience (exactly your resource), expiry with 30 s tolerance, `sub == client_id`, scope.
+  To **get** tokens use `ServiceTokenClient`.
+- The IdP is itself a resource (`urn:examplecorp:resource:idp`): `GET /api/v1/internal/directory/users/<email>`
+  (`idp:directory.read`) and `POST .../disable` (`idp:directory.disable`, send `{"dryRun":true}` first). The platform
+  administrator never appears; disabling is idempotent and audited under your `svc-` id.
+- Metrics: `sso_service_tokens_issued_total{client}` and `sso_service_token_refused_total{reason}`.
+
+## 15. Two-factor per application, and the `amr` claim
+
+The platform setting `mfa.requiredApps` (platform administrator only; a list of applications) makes an application
+require a second factor. For a listed application: a person with an authenticator signs in as usual; a person without
+one is refused with a message that says where to turn it on; and a person whose SSO session was made with a password
+only is sent back through sign-in, so an old session cannot walk in. Every id_token now carries `amr`
+(`["pwd"]`, or `["pwd","otp","mfa"]` after an authenticator or recovery code) and `auth_time`.
+**Step-up** for a sensitive action: send the person to `/authorize` with `prompt=login` or `max_age=0`, then require
+`auth_time` within your window and `amr` containing `mfa` (confirmed against the library in
+`tests-provider/mfa-amr.test.ts`). What this does not give: passkeys or FIDO2; the IdP has authenticator-app codes and
+recovery codes only.
+
+## 16. The identity event feed
+
+`GET /api/v1/events?after=<id>&limit=<=500&types=a,b&wait=<=20` with a service token carrying `idp:events.read` returns
+`{ data: [envelope...], next, hasMore }` and the header `X-Feed-Head`. Events: `user.created`, `user.disabled`,
+`user.enabled`, `user.roles_changed`, `app_roles.mapping_changed`, `session.revoked`; a person is named by `sub`, never by
+email. They are written by database triggers in the same transaction as the change, so an event exists if and only if the
+change committed, whichever code path made it; ids appear in commit order, so a consumer that has read up to N has seen
+everything. Read it with the SDK consumer (`createConsumer` + `httpFeedFetcher`): it applies each event once, keeps its
+place, retries with back-off, and parks an event it cannot apply instead of blocking. Events are kept 400 days.

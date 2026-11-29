@@ -26,6 +26,7 @@ import { edgeClientIp } from './http/client-ip.js';
 import express from 'express';
 import helmet from 'helmet';
 import { createLimiter } from './infrastructure/rateLimiter.js';
+import { createTokenLimiter } from './infrastructure/tokenLimiter.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { IDP_CONFIG } from './config.js';
@@ -41,6 +42,7 @@ import { startPeerProbes, stopPeerProbes } from './ops/peers.js';
 import { declareJob, runExclusive, trackJob } from './ops/jobs.js';
 import { runAuditChainCheck } from './ops/auditChain.js';
 import { purgeResetRequests } from './auth/reset-requests.js';
+import { purgeOldEvents } from './ops/eventsRetention.js';
 import { lastStopErrorHandler } from './http/api-errors.js';
 import { processDueNotifications, purgeFinishedNotifications } from './ops/notificationOutbox.js';
 import { notifyAppLogout, notifyDmsLogout } from './auth/logout-notify.js';
@@ -84,6 +86,7 @@ function startPurgeJob(): void {
           await sweepWebSessions();
           await purgeFinishedNotifications();
           await purgeResetRequests();
+          await purgeOldEvents();
         }),
       );
     } catch (err) {
@@ -228,7 +231,7 @@ async function main(): Promise<void> {
   //
   // A backend-level version of this guard was tried and reverted the same
   // session it was added (2026-09-21) — it caused a live redirect loop. The
-  // frontend (Next.js, frontend/proxy.ts) reverse-proxies EVERY browser-
+  // frontend (Next.js, SSO/frontend/proxy.ts) reverse-proxies EVERY browser-
   // facing path (`/authorize`, `/interaction`, `/portal`, ...) to this
   // backend server-side (see next.config.ts's `rewrites().fallback`, and
   // this app's own binding: only 127.0.0.1, never reachable directly by a
@@ -242,7 +245,7 @@ async function main(): Promise<void> {
   // backend → ...). The frontend-level guard is both necessary and
   // sufficient: it is the only hop a real browser ever reaches directly, and
   // it already stops a stray 127.0.0.1 hit before a single request reaches
-  // this process. See frontend/proxy.ts for the guard itself.
+  // this process. See SSO/frontend/proxy.ts for the guard itself.
 
   // Serve-under-a-subpath fix. This service's routers emit ROOT-relative
   // locations (29 `res.redirect('/portal...')` / `'/interaction/...'` call
@@ -461,7 +464,8 @@ async function main(): Promise<void> {
   const pageLimiter = createLimiter('page', { windowMs: 60_000, limit: 120 });
   // Starting a sign-in writes a web-session row with no credentials needed; cap how fast one address can create them.
   const sessionStartLimiter = createLimiter('session-start', { windowMs: 60_000, limit: 30 });
-  const tokenLimiter = createLimiter('token', { windowMs: 60_000, limit: 60 });
+  // Two buckets (infrastructure/tokenLimiter.ts): real client addresses strictly, the platform's own backends against a high shared ceiling.
+  const tokenLimiter = createTokenLimiter(IDP_CONFIG.tokenRateLimit);
 
   // When the 7301 frontend asks for a view model (X-SSO-UI: 1), res.render
   // returns JSON instead of HTML so EJS can run in the frontend process.
@@ -602,11 +606,11 @@ async function main(): Promise<void> {
   // ── Everything else → oidc-provider (auth, token, jwks, userinfo, discovery)
   app.use(provider.callback());
 
-  // Loopback-only by default — see IDP_CONFIG.host.
+  // Loopback-only by default — see IDP_CONFIG.host and DEPLOYMENT-GUIDE.md C5.
   if (IDP_CONFIG.isProd && IDP_CONFIG.host === '0.0.0.0') {
     logger.error(
       { host: IDP_CONFIG.host, port: IDP_CONFIG.port },
-      '[idp:ALERT] HOST is 0.0.0.0 in production — this exposes the IdP directly on every network interface, bypassing the Apache edge and TLS. The production pre-deploy check (C5) requires loopback-only. Unset HOST unless this is a deliberate multi-host topology.',
+      '[idp:ALERT] HOST is 0.0.0.0 in production — this exposes the IdP directly on every network interface, bypassing the Apache edge and TLS. DEPLOYMENT-GUIDE.md C5 requires loopback-only. Unset HOST unless this is a deliberate multi-host topology.',
     );
   }
   const server = app.listen(IDP_CONFIG.port, IDP_CONFIG.host, () => {

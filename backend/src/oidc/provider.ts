@@ -11,25 +11,47 @@
  * login/consent views (see interactions/).
  */
 
-import Provider, { type Configuration } from 'oidc-provider';
+import Provider, { interactionPolicy, type Configuration } from 'oidc-provider';
 import { hasLogoutIntent, LOGOUT_INTENT_COOKIE } from '../auth/logout-intent.js';
 import { AD_GROUPS_CLAIM, IDP_CONFIG } from '../config.js';
-import { EDAMS_ROLES_CLAIM, GMS_ROLES_CLAIM } from '../auth/client-role-claims.js';
-import { accountHasAppAccess, APP_ROLES_CLAIM } from '../auth/app-roles.js';
+import { APP_ROLES_CLAIM, EDAMS_ROLES_CLAIM, GMS_ROLES_CLAIM } from '../auth/client-role-claims.js';
 import { postgresAdapterFactory } from '../adapters/postgres.js';
 import { findAccount } from '../auth/account.js';
-import { seedClients } from './clients.js';
-import { seedClientRoles } from './client-roles-config.js';
+import { seedClients, seedProductRoles } from './clients.js';
 import { loadSigningJwks } from '../jwks.js';
 import { pool } from '../db/pool.js';
 import { revokeAllSessions } from '../auth/revoke.js';
 import { logger } from '../logging/logger.js';
 import { getNumber } from '../settings/store.js';
 import { pinEndSessionOrigin } from './end-session-origin.js';
+import { onGrantSuccess, seedServiceIdentity, serviceDefaultResource, serviceResourceServerInfo } from './service-identity.js';
+import { mfaRequiredForClient, sessionHasMfa } from '../auth/mfa-policy.js';
+
+/**
+ * The library's own interaction policy plus ONE extra check on the login prompt: an application listed in `mfa.requiredApps` is never
+ * served from an SSO session that was made without a second factor. The person is sent back through sign-in (where the router
+ * either asks for the authenticator code or refuses with the way to turn one on). Nothing else about the policy changes: `max_age` and
+ * `prompt=login` keep the library's own behaviour, which is what the DCC's step-up relies on (tests-provider/mfa-amr.test.ts).
+ */
+export function buildInteractionPolicy() {
+  const policy = interactionPolicy.base();
+  policy.get('login')!.checks.add(
+    new interactionPolicy.Check('mfa_required', 'Two-factor sign-in is required for this application', (ctx) => {
+      const { oidc } = ctx;
+      if (!oidc.session?.accountId) return interactionPolicy.Check.NO_NEED_TO_PROMPT; // no_session already asks
+      if (!mfaRequiredForClient(oidc.client?.clientId)) return interactionPolicy.Check.NO_NEED_TO_PROMPT;
+      // A sign-in that just finished in this very request carries its own methods; the session is updated from it.
+      if (oidc.result?.login) return interactionPolicy.Check.NO_NEED_TO_PROMPT;
+      return sessionHasMfa(oidc.session.amr) ? interactionPolicy.Check.NO_NEED_TO_PROMPT : interactionPolicy.Check.REQUEST_PROMPT;
+    }),
+  );
+  return policy;
+}
 
 export async function buildProvider(): Promise<Provider> {
   await seedClients();
-  await seedClientRoles();
+  await seedProductRoles();
+  await seedServiceIdentity();
   const jwks = await loadSigningJwks();
 
   const configuration: Configuration = {
@@ -41,7 +63,12 @@ export async function buildProvider(): Promise<Provider> {
     // Claims surfaced per scope. ad_groups + client-scoped roles ride on
     // `profile` so they reach relying parties that request `openid profile email`.
     claims: {
-      openid: ['sub'],
+      // `amr` (RFC 8176: which methods authenticated the person) and `auth_time` (when) are claims the library will only put in an
+      // id_token for a client that asks for them by name. They ride on the `openid` scope instead, which every client requests, so every
+      // id_token carries them (additive: relying parties ignore claims they do not read). The values come from the login result
+      // (interactions/router.ts, auth/mfa-policy.ts): amr ['pwd'] after a password, ['pwd','otp','mfa'] after an authenticator or
+      // recovery code. The DCC reads both to decide whether a sign-in is fresh enough for a sensitive action.
+      openid: ['sub', 'amr', 'auth_time'],
       email: ['email', 'email_verified'],
       profile: [
         'given_name',
@@ -74,9 +101,12 @@ export async function buildProvider(): Promise<Provider> {
       ad_groups: [AD_GROUPS_CLAIM],
       gms_roles: [GMS_ROLES_CLAIM],
       edams_roles: [EDAMS_ROLES_CLAIM],
-      // The roles the person holds in the application that asks, for applications managed from the console (auth/app-roles.ts).
-      // Same separation as the two above: only a client whose scope allowlist includes `app_roles` gets it, and the value is
-      // always that client's own roles.
+
+      /**
+       * The generic per-application role claim (KUP book 7.9). Its own scope, so only a client whose registered scope includes
+       * `app_roles` receives it (product clients do; edams, gms and the portal do not). The value is built for the ONE client
+       * the token is for (auth/account.ts), never for any other.
+       */
       app_roles: [APP_ROLES_CLAIM],
     },
 
@@ -86,22 +116,21 @@ export async function buildProvider(): Promise<Provider> {
 
     findAccount,
 
-    /**
-     * oidc-provider's default, with one addition: an application managed from the console (auth/app-roles.ts) is checked at EVERY
-     * authorization, not only the first. When the person no longer holds a role in it there is no usable grant, so the request
-     * goes to the consent step (interactions/router.ts), which refuses it with access_denied. Without this a person whose access was
-     * removed would keep getting silent sign-ins for as long as their old grant lived.
-     */
-    async loadExistingGrant(ctx) {
-      const clientId = ctx.oidc.client?.clientId;
-      const accountId = ctx.oidc.session?.accountId;
-      if (clientId && accountId && !(await accountHasAppAccess(accountId, clientId))) return undefined;
-      const grantId = ctx.oidc.result?.consent?.grantId || (clientId ? ctx.oidc.session?.grantIdFor(clientId) : undefined);
-      return grantId ? ctx.oidc.provider.Grant.find(grantId) : undefined;
-    },
-
     features: {
       devInteractions: { enabled: false }, // we ship real views
+      /**
+       * Machine identity (KUP book chapter 7): systems authenticate as themselves with the client_credentials grant and receive a signed JWT
+       * access token for exactly ONE resource (RFC 8707), carrying only the scopes they were granted on it. Every rule is enforced in
+       * oidc/service-identity.ts. User sign-in is untouched: with no `resource` parameter (every user flow) nothing below runs, and a user
+       * client that asks for a resource is refused as it always was.
+       */
+      clientCredentials: { enabled: true },
+      resourceIndicators: {
+        enabled: true,
+        defaultResource: serviceDefaultResource,
+        getResourceServerInfo: serviceResourceServerInfo,
+        useGrantedResource: () => false,
+      },
       introspection: { enabled: true },
       revocation: { enabled: true },
       rpInitiatedLogout: {
@@ -231,6 +260,7 @@ export async function buildProvider(): Promise<Provider> {
     // /interaction/{uid} — no Apache rule matches that, so the whole login flow
     // dead-ends on an Apache 404. Empty string when root-hosted (dev).
     interactions: {
+      policy: buildInteractionPolicy(),
       url(_ctx, interaction) {
         return `${IDP_CONFIG.publicBasePath}/interaction/${interaction.uid}`;
       },
@@ -256,6 +286,7 @@ export async function buildProvider(): Promise<Provider> {
   };
 
   const provider = new Provider(IDP_CONFIG.issuer, configuration);
+  provider.on('grant.success', onGrantSuccess);
 
   // Trust the reverse proxy (Phase 8 gateway / TLS terminator) for correct
   // protocol + host on issued URLs and secure cookies.

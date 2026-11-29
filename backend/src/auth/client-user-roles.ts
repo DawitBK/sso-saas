@@ -6,6 +6,7 @@
  * resolution at login reads it before falling back to group mapping.
  */
 
+import type { PoolClient } from 'pg';
 import { pool } from '../db/pool.js';
 
 export interface ClientUserRoleGrant {
@@ -43,13 +44,17 @@ export async function setGrantedRoles(
   clientId: string,
   roles: string[],
   grantedBy: string,
+  /** An already-open, already-BEGIN'd client: the grant then joins the caller's transaction (so a change and its audit row commit together)
+   *  and BEGIN/COMMIT/ROLLBACK are left entirely to the caller. Omit it for the original behaviour: this function opens and commits its own. */
+  existingClient?: PoolClient,
 ): Promise<void> {
   const normalizedEmail = email.toLowerCase();
   const uniqueRoles = Array.from(new Set(roles));
 
-  const client = await pool.connect();
+  const ownsTransaction = !existingClient;
+  const client = existingClient ?? (await pool.connect());
   try {
-    await client.query('BEGIN');
+    if (ownsTransaction) await client.query('BEGIN');
 
     if (uniqueRoles.length > 0) {
       const { rows: valid } = await client.query<{ role_name: string }>(
@@ -68,20 +73,22 @@ export async function setGrantedRoles(
       [normalizedEmail, clientId],
     );
 
-    for (const roleName of uniqueRoles) {
+    // One statement for the whole set (not one per role): the identity event feed writes one event per statement, so replacing a person's
+    // roles is one event for the removal and one for the new set, however many roles there are.
+    if (uniqueRoles.length > 0) {
       await client.query(
         `INSERT INTO idp_client_user_roles (email, client_id, role_name, granted_by)
-         VALUES ($1, $2, $3, $4)`,
-        [normalizedEmail, clientId, roleName, grantedBy],
+         SELECT $1, $2, r, $4 FROM unnest($3::text[]) AS r`,
+        [normalizedEmail, clientId, uniqueRoles, grantedBy],
       );
     }
 
-    await client.query('COMMIT');
+    if (ownsTransaction) await client.query('COMMIT');
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (ownsTransaction) await client.query('ROLLBACK');
     throw err;
   } finally {
-    client.release();
+    if (ownsTransaction) client.release();
   }
 }
 

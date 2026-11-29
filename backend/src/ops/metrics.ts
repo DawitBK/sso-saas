@@ -24,6 +24,7 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
 import { IDP_CONFIG } from '../config.js';
+import { cookieValues } from '../http/cookies.js';
 import { pool } from '../db/pool.js';
 import { getPortalSession, type PortalSession } from '../portal/session.js';
 import { undecryptableSecretCount } from '../auth/totp.js';
@@ -60,17 +61,6 @@ function keyMatches(provided: string, expected: string): boolean {
   const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
   const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
-}
-
-function cookieValues(req: Request, name: string): string[] {
-  const h = req.headers.cookie;
-  if (!h) return [];
-  const out: string[] = [];
-  for (const part of h.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === name) out.push(decodeURIComponent(part.slice(i + 1).trim()));
-  }
-  return out;
 }
 
 /**

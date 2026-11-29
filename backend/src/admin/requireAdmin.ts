@@ -17,24 +17,12 @@ import { getPortalSession, type PortalSession } from '../portal/session.js';
 import { IDP_CONFIG } from '../config.js';
 import { reuseOrIssueCsrf } from '../http/csrf-token.js';
 import { getBool } from '../settings/store.js';
+import { cookieValues } from '../http/cookies.js';
 
 declare module 'express-serve-static-core' {
   interface Request {
     adminSession?: PortalSession;
   }
-}
-
-/** All values for a cookie name — a stale same-name cookie at another path must
- *  never shadow the live session. */
-function cookieValues(req: Request, name: string): string[] {
-  const h = req.headers.cookie;
-  if (!h) return [];
-  const out: string[] = [];
-  for (const part of h.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === name) out.push(decodeURIComponent(part.slice(i + 1).trim()));
-  }
-  return out;
 }
 
 /** Find the active portal session from the `idp_portal` cookie, if any. */

@@ -10,20 +10,7 @@ import { sendOk, sendError } from './platform.router.js';
 import { getPortalSession, type PortalSession } from '../../portal/session.js';
 import { catalog, adminTile, entitled } from '../../portal/catalog.js';
 import { IDP_CONFIG } from '../../config.js';
-
-/** Extract all cookie values for a given name */
-function cookieValues(req: Request, name: string): string[] {
-  const h = req.headers.cookie;
-  if (!h) return [];
-  const out: string[] = [];
-  for (const part of h.split(';')) {
-    const i = part.indexOf('=');
-    if (i !== -1 && part.slice(0, i).trim() === name) {
-      out.push(decodeURIComponent(part.slice(i + 1).trim()));
-    }
-  }
-  return out;
-}
+import { cookieValues } from '../../http/cookies.js';
 
 /** Find active portal session from request */
 async function getSessionFromRequest(req: Request): Promise<PortalSession | null> {
@@ -64,7 +51,7 @@ export function portalApiRouter(): Router {
       }
 
       const isAdmin = session.groups.includes(IDP_CONFIG.adminGroup);
-      const allow = await entitled(session.groups, session.email);
+      const allow = await entitled(session.groups);
       const apps = catalog().filter((a) => allow.has(a.rp));
 
       // Admins get the console as a first-class tile

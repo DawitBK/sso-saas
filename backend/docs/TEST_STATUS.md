@@ -5,7 +5,7 @@
 | Metric | Result |
 |---|---|
 | Product | Example Corp Identity Provider |
-| Test suites | 61 passed / 61 total |
-| Tests | 831 passed / 831 total |
+| Test suites | 67 passed / 67 total |
+| Tests | 921 passed / 921 total |
 | Failed | 0 |
 | Status | PASS |
