@@ -72,4 +72,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run lint
+      # `npm run build` ends by stamping a hash of .env.production into the build (scripts/build-fingerprint.cjs) and refuses to finish without the file.
+      - run: cp .env.production.example .env.production
       - run: npm run build
