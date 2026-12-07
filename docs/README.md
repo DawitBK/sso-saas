@@ -8,7 +8,7 @@
 | [SSO-ARCHITECTURE.md](sso/SSO-ARCHITECTURE.md) | The design, and why SSO is not a gateway or shell | [page](sso/SSO-ARCHITECTURE.html) |
 | [SSO-INTEGRATION-GUIDE.md](sso/SSO-INTEGRATION-GUIDE.md) | How to connect a new system | [page](sso/SSO-INTEGRATION-GUIDE.html) |
 | [SSO-INTEGRATION-CODE-REFERENCE.md](sso/SSO-INTEGRATION-CODE-REFERENCE.md) | The exact env values and working code for an integration | [page](sso/SSO-INTEGRATION-CODE-REFERENCE.html) |
-| [SSO-AUDIT.md](sso/SSO-AUDIT.md) | The latest full audit of SSO | — |
+| SSO-AUDIT.md | The latest full audit of SSO | — |
 | [SSO-COMPLETION-REGISTER.md](sso/SSO-COMPLETION-REGISTER.md) | What the 2026-10-11 completion pass changed, how it was verified, and the open items | — |
 
 ## `platform/`: platform-wide decisions and history
@@ -31,4 +31,4 @@ Kept here because SSO is the root repo. GMS and DMS link to these by path, so **
 - `../backend/docs/TEST_STATUS.md`: **generated** by `npm run test:status`; CI fails if it is out of date. Don't edit or move it.
 - `../backend/docs/API.md`: an older description of the JSON API for the frontend; check against the code.
 
-[← SSO](../README.md) · [Platform start page](../../README.md)
+[← SSO](../README.md) · Platform start page
