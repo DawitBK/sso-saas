@@ -87,13 +87,14 @@ export interface UserListFilter {
   params: unknown[];
 }
 
-export function buildUserListFilter(input: UserListFilterInput): UserListFilter {
+/** `viewerIsPlatformAdmin`: the platform administrator's own list includes its own account; everybody else's never does. */
+export function buildUserListFilter(input: UserListFilterInput, viewerIsPlatformAdmin = false): UserListFilter {
   const params: unknown[] = [];
   const add = (v: unknown): string => {
     params.push(v);
     return `$${params.length}`;
   };
-  const clauses: string[] = ['NOT u.is_platform_admin'];
+  const clauses: string[] = viewerIsPlatformAdmin ? [] : ['NOT u.is_platform_admin'];
 
   const q = (input.q ?? '').trim();
   if (q) clauses.push(`u.email ILIKE '%' || ${add(q)} || '%'`);
@@ -142,5 +143,5 @@ export function buildUserListFilter(input: UserListFilterInput): UserListFilter 
     }
   }
 
-  return { where: `WHERE ${clauses.join('\n  AND ')}`, params };
+  return { where: clauses.length ? `WHERE ${clauses.join('\n  AND ')}` : 'WHERE TRUE', params };
 }

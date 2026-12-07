@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:examplecorp:schema:service-token:v1",
+  "title": "KUP service token (access token for a service client), v1",
+  "description": "Both parts of a service token. The real IdP's tests and the SDK's fake IdP's tests validate every token they issue against this file, so neither side can change shape without failing the other's tests. See IDENTITY-PROFILE.md and book Chapter 7, section 7.1.",
+  "type": "object",
+  "required": ["header", "claims"],
+  "additionalProperties": false,
+  "properties": {
+    "header": {
+      "type": "object",
+      "required": ["alg", "typ", "kid"],
+      "properties": {
+        "alg": { "const": "RS256" },
+        "typ": { "const": "at+jwt" },
+        "kid": { "type": "string", "minLength": 1 }
+      }
+    },
+    "claims": {
+      "type": "object",
+      "required": ["iss", "sub", "client_id", "aud", "scope", "iat", "exp", "jti"],
+      "properties": {
+        "iss": { "type": "string", "minLength": 1 },
+        "sub": { "type": "string", "pattern": "^svc-[a-z0-9-]+$" },
+        "client_id": { "type": "string", "pattern": "^svc-[a-z0-9-]+$" },
+        "aud": { "type": "string", "pattern": "^urn:examplecorp:resource:[a-z0-9-]+$" },
+        "scope": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+:[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]+( [a-z0-9-]+:[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]+)*$"
+        },
+        "iat": { "type": "integer", "minimum": 1 },
+        "exp": { "type": "integer", "minimum": 1 },
+        "jti": { "type": "string", "minLength": 8 }
+      }
+    }
+  }
+}

@@ -27,6 +27,24 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { pool } from '../db/pool.js';
 import { IDP_CONFIG } from '../config.js';
 
+/**
+ * The name under which the platform administrator's own audit rows are written (the action is recorded, the person is not). Those rows
+ * are the platform administrator's to see and NOBODY else's: every audit view, count, filter and export hides them from any other viewer
+ * (admin/services/audit-filters.ts), so no ordinary administrator can tell that such an account acts here.
+ */
+export const ANONYMOUS_ACTOR = 'platform';
+
+/**
+ * How a stored actor reads to a viewer. The anonymous actor (the platform administrator's own actions) reads as an ordinary "An administrator"
+ * to everybody else, so a "changed by" line cannot tell anyone that such an account exists; the platform administrator sees it as itself.
+ * Every screen and reply that names who did something goes through this one function.
+ */
+export function actorForViewer(actor: string | null | undefined, viewerIsPlatformAdmin: boolean): string | null {
+  if (!actor) return null;
+  if (actor.toLowerCase() !== ANONYMOUS_ACTOR) return actor;
+  return viewerIsPlatformAdmin ? 'Platform administrator' : 'An administrator';
+}
+
 const TTL_MS = 15_000;
 let cache: { ids: string[]; emails: string[]; at: number } | null = null;
 
@@ -61,6 +79,20 @@ export async function platformAdminEmails(): Promise<string[]> {
 export async function isPlatformAdminId(id: string | null | undefined): Promise<boolean> {
   if (!id) return false;
   return (await snapshot()).ids.includes(id);
+}
+
+/** The directory name nobody holds: what the console is asked about instead of a group it must not describe. */
+export const NOBODY_GROUP_DN = 'CN=user:00000000-0000-0000-0000-000000000000,OU=Users,DC=examplecorp,DC=com';
+
+/**
+ * The group the console should look up for a requested group name. The per-person group of the platform administrator is answered, to everyone
+ * else, exactly like a group nobody holds (no members, no application access, no roles), so asking about it by name tells them nothing.
+ */
+export async function groupLookupDnFor(dn: string, viewerIsPlatformAdmin: boolean): Promise<string> {
+  if (viewerIsPlatformAdmin) return dn;
+  const m = /^CN=user:([0-9a-f-]{36}),/i.exec(dn);
+  if (m && (await isPlatformAdminId(m[1]!.toLowerCase()))) return NOBODY_GROUP_DN;
+  return dn;
 }
 
 export async function isPlatformAdminEmail(email: string | null | undefined): Promise<boolean> {
@@ -173,11 +205,18 @@ export function withoutPlatformAdminRoleName(names: readonly string[]): string[]
 /** SQL sub-selects for raw queries: ids (as text, to compare with JSON payload fields) and lower-cased stored emails. */
 export const PA_IDS_SQL = `(SELECT id::text FROM idp_users WHERE is_platform_admin)`;
 export const PA_EMAILS_SQL = `(SELECT lower(email) FROM idp_users WHERE is_platform_admin)`;
+/**
+ * True for a row of idp_admin_audit whose `detail` does not mention a platform administrator anywhere: neither its id nor its address, under any key
+ * (`userId`, `actorUserId`, `email`...). Found 2026-12-05 on the owner's mirror: a security-incident row written under the actor "system" carried the
+ * platform administrator's id as `actorUserId`, so the actor filter let it through and an ordinary administrator could read the id. The three older
+ * predicates stay (they are cheaper and cover the actor and the target); this one covers everything the detail can say.
+ */
+export const AUDIT_DETAIL_NAMES_NO_PA_SQL = `NOT EXISTS (SELECT 1 FROM idp_users pa WHERE pa.is_platform_admin AND (position(pa.id::text IN coalesce(detail::text, '')) > 0 OR position(lower(pa.email) IN lower(coalesce(detail::text, ''))) > 0))`;
 
 /** Thrown by the lower-level helpers (addUserToGroup / removeUserFromGroup) when a non-platform-admin tries an action reserved to it. */
 export class PlatformAdminOnlyError extends Error {
   constructor() {
-    super('This action is reserved to the platform administrator.');
+    super('You do not have permission to do that.');
     this.name = 'PlatformAdminOnlyError';
   }
 }

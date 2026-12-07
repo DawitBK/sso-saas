@@ -44,8 +44,8 @@ export function authApiRouter(): Router {
       const csrf = issueSecurityCsrf(res);
 
       const isAdmin = session.groups.includes(IDP_CONFIG.adminGroup);
-      // Only used by the console to hide pages reserved to the platform administrator (Keys).
-      const isPlatformAdmin = await isPlatformAdminSession(session);
+      // Only used by the console to hide the pages that are not for everyone (Keys, Licences). Named for what it does, not for who it is.
+      const fullAccess = await isPlatformAdminSession(session);
 
       sendOk(res, {
         authenticated: true,
@@ -55,7 +55,7 @@ export function authApiRouter(): Router {
           name: session.name || session.email,
           email: session.email,
           isAdmin,
-          isPlatformAdmin,
+          fullAccess,
         },
       });
     } catch (err) {

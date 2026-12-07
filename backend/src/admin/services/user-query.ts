@@ -26,7 +26,7 @@ export type UserQueryResult = ({ ok: true } & ResolvedUserQuery) | { ok: false; 
 
 const pick = (allowed: readonly string[], value: unknown): string => (allowed.includes(String(value)) ? String(value) : '');
 
-export async function resolveUserListQuery(query: Record<string, unknown>, requestId: string): Promise<UserQueryResult> {
+export async function resolveUserListQuery(query: Record<string, unknown>, requestId: string, viewerIsPlatformAdmin = false): Promise<UserQueryResult> {
   const q = String(query.q ?? '').trim();
   const status = pick(USER_STATUS_FILTERS, query.status);
   const source = pick(USER_SOURCE_FILTERS, query.source);
@@ -53,7 +53,7 @@ export async function resolveUserListQuery(query: Record<string, unknown>, reque
     }
   }
 
-  const filter = buildUserListFilter({ q, status, source, mfa, client, role, dmsGroupDns, adminGroup: IDP_CONFIG.adminGroup });
+  const filter = buildUserListFilter({ q, status, source, mfa, client, role, dmsGroupDns, adminGroup: IDP_CONFIG.adminGroup }, viewerIsPlatformAdmin);
   return {
     ok: true,
     filter,

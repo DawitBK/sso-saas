@@ -355,7 +355,7 @@ function LicenseCard({ entry, enforcement, getCsrf, onChanged }: {
       </div>
 
       {license ? (
-        <p className="ui-ref" title={`Licence version ${license.version} (the number systems compare: the latest issued is the highest)`}>Issued {new Date(license.updatedAt).toLocaleString()} by {license.updatedBy === 'platform' ? 'the platform administrator' : license.updatedBy}</p>
+        <p className="ui-ref" title={`Licence version ${license.version} (the number systems compare: the latest issued is the highest)`}>Issued {new Date(license.updatedAt).toLocaleString()} by {license.updatedBy}</p>
       ) : null}
 
       <details className="license-history">
@@ -366,7 +366,7 @@ function LicenseCard({ entry, enforcement, getCsrf, onChanged }: {
           <ol>
             {entry.events.map((e) => (
               <li key={e.id}>
-                <span className="ui-ref" title={`Licence version ${e.version}`}>{new Date(e.createdAt).toLocaleString()} · {e.actor === 'platform' ? 'platform administrator' : e.actor}</span>
+                <span className="ui-ref" title={`Licence version ${e.version}`}>{new Date(e.createdAt).toLocaleString()} · {e.actor}</span>
                 <div><strong>{ACTION_LABEL[e.action]}.</strong> {describeEvent(e, labelOf)}</div>
               </li>
             ))}
@@ -398,13 +398,13 @@ export default function LicensesPage() {
   if (query.isPending) return <PageSkeleton rows={3} />;
 
   if (query.isError) {
-    if (query.error instanceof ApiError && query.error.code === 'ERR-PLATFORM-ADMIN-ONLY') {
+    if (query.error instanceof ApiError && query.error.code === 'ERR-FORBIDDEN') {
       return (
         <>
           <div className="admin-page-header"><div><h1>Licences</h1></div></div>
           <div className="admin-card" role="note">
             <p className="admin-hint" style={{ margin: 0 }}>
-              Licences are managed by the platform administrator only: they decide what each system is allowed to do and for how long, so this page sits above the IdP administrator group.
+              You do not have access to this page.
             </p>
           </div>
         </>

@@ -21,7 +21,6 @@ interface SettingRow {
   unit: string | null;
   maxLength: number | null;
   multiline: boolean;
-  editableBy: 'admin' | 'platform';
   applies: 'immediately' | 'new-sign-ins' | 'new-tokens';
   choices: Array<{ id: string; label: string }> | null;
   value: Value;
@@ -40,7 +39,6 @@ interface Group {
 }
 
 interface SettingsData {
-  viewerIsPlatformAdmin: boolean;
   groups: Group[];
   csrf: string;
 }
@@ -171,7 +169,7 @@ function SettingItem({ row, draft, onDraft, busy, onSave, onReset, serverError }
       <div className="setting-meta">
         <h3>
           <label htmlFor={`set-${row.key}`}>{row.label}</label>
-          {readOnly ? <span className="ui-chip lock"><Lock size={11} aria-hidden="true" /> Platform administrator only</span> : null}
+          {readOnly ? <span className="ui-chip lock"><Lock size={11} aria-hidden="true" /> Read-only</span> : null}
           <span className="ui-chip live">{APPLIES_LABEL[row.applies]}</span>
         </h3>
         <p id={`${row.key}-help`}>{row.help}</p>
@@ -312,7 +310,6 @@ export default function SettingsPage() {
           <h1>Settings</h1>
           <p>
             Policy and branding for the whole sign-in service. Each change is validated, applied straight away where it says so, and written to the audit log.
-            {!data.viewerIsPlatformAdmin ? ' Settings marked “Platform administrator only” are shown read-only to you.' : ''}
           </p>
         </div>
         {dirtyCount > 0 ? <span className="ui-badge ui-badge-warning" role="status">{dirtyCount} unsaved change{dirtyCount === 1 ? '' : 's'}</span> : null}

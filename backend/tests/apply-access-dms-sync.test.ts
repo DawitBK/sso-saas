@@ -51,6 +51,9 @@ let userId = '';
 const DN = () => `CN=user:${userId},OU=Users,DC=example,DC=invalid`;
 const fakeReq = { ip: '127.0.0.1', headers: {} } as never;
 const savedKey = IDP_CONFIG.dmsInternalApiKey;
+// This file is about DMS only. With a GMS key in the env the save would also push to GMS (localhost:7200) and fail whenever GMS is not running,
+// so the GMS side is switched off here, the same way a deployment without a GMS key behaves. GMS is covered in apply-access-gms-roles.test.ts.
+const savedGmsKey = IDP_CONFIG.gms.internalApiKey;
 
 async function entitled(): Promise<boolean> {
   const { rowCount } = await pool.query("SELECT 1 FROM idp_app_entitlements WHERE relying_party = 'edams' AND group_dn = $1", [DN()]);
@@ -66,6 +69,7 @@ beforeAll(async () => {
   );
   userId = rows[0].id;
   (IDP_CONFIG as { dmsInternalApiKey: string }).dmsInternalApiKey = 'unit-test-key';
+  (IDP_CONFIG.gms as { internalApiKey: string | undefined }).internalApiKey = undefined;
 });
 
 beforeEach(async () => {
@@ -79,6 +83,7 @@ afterAll(async () => {
   await pool.query('DELETE FROM idp_user_groups WHERE user_id = $1', [userId]);
   await pool.query('DELETE FROM idp_users WHERE id = $1', [userId]);
   (IDP_CONFIG as { dmsInternalApiKey: string | undefined }).dmsInternalApiKey = savedKey;
+  (IDP_CONFIG.gms as { internalApiKey: string | undefined }).internalApiKey = savedGmsKey;
   await pool.end();
 });
 
@@ -87,7 +92,7 @@ const unreachable = () => new DmsInternalApiError('Could not reach DMS', 503, 'E
 describe('applyAccess with roles, DMS unreachable', () => {
   it('a NEW entitlement is rolled back, and the DMS error keeps its status and code', async () => {
     mockPutMapping.mockRejectedValue(unreachable());
-    const err = await applyAccess(userId, EMAIL, DN(), ['APPROVER'], '', null, 'admin@example.invalid', fakeReq).catch((e) => e);
+    const err = await applyAccess(userId, EMAIL, DN(), ['APPROVER'], [], null, 'admin@example.invalid', fakeReq).catch((e) => e);
     expect(err).toBeInstanceOf(DmsInternalApiError);
     expect(err).toMatchObject({ status: 503, code: 'ERR-DMS-UNREACHABLE' });
     expect(err.message).toContain('access change was not applied');
@@ -99,7 +104,7 @@ describe('applyAccess with roles, DMS unreachable', () => {
     await pool.query("INSERT INTO idp_app_entitlements (relying_party, group_dn) VALUES ('edams', $1)", [DN()]);
     mockGetMapping.mockResolvedValue({ groupDn: DN(), roleNames: ['APPROVER'] });
     mockPutMapping.mockRejectedValue(unreachable());
-    await expect(applyAccess(userId, EMAIL, DN(), ['APPROVER', 'AUDITOR'], '', null, 'admin@example.invalid', fakeReq)).rejects.toMatchObject({
+    await expect(applyAccess(userId, EMAIL, DN(), ['APPROVER', 'AUDITOR'], [], null, 'admin@example.invalid', fakeReq)).rejects.toMatchObject({
       code: 'ERR-DMS-UNREACHABLE',
     });
     expect(await entitled()).toBe(true);
@@ -107,7 +112,7 @@ describe('applyAccess with roles, DMS unreachable', () => {
 
   it('success adds the entitlement and revokes sessions because access changed', async () => {
     mockPutMapping.mockResolvedValue({ groupDn: DN(), roleNames: ['APPROVER'] });
-    await applyAccess(userId, EMAIL, DN(), ['APPROVER'], '', null, 'admin@example.invalid', fakeReq);
+    await applyAccess(userId, EMAIL, DN(), ['APPROVER'], [], null, 'admin@example.invalid', fakeReq);
     expect(await entitled()).toBe(true);
     expect(mockRevoke).toHaveBeenCalledTimes(1);
   });
@@ -118,7 +123,7 @@ describe('applyAccess clearing DMS access, DMS unreachable', () => {
     await pool.query("INSERT INTO idp_app_entitlements (relying_party, group_dn) VALUES ('edams', $1)", [DN()]);
     mockGetMapping.mockResolvedValue({ groupDn: DN(), roleNames: ['APPROVER'] });
     mockPutMapping.mockRejectedValue(unreachable());
-    await expect(applyAccess(userId, EMAIL, DN(), [], '', null, 'admin@example.invalid', fakeReq)).rejects.toMatchObject({ code: 'ERR-DMS-UNREACHABLE' });
+    await expect(applyAccess(userId, EMAIL, DN(), [], [], null, 'admin@example.invalid', fakeReq)).rejects.toMatchObject({ code: 'ERR-DMS-UNREACHABLE' });
     expect(await entitled()).toBe(true);
     expect(mockRevoke).not.toHaveBeenCalled();
   });
@@ -127,7 +132,7 @@ describe('applyAccess clearing DMS access, DMS unreachable', () => {
     await pool.query("INSERT INTO idp_app_entitlements (relying_party, group_dn) VALUES ('edams', $1)", [DN()]);
     mockGetMapping.mockResolvedValue({ groupDn: DN(), roleNames: ['APPROVER'] });
     mockPutMapping.mockResolvedValue({ groupDn: DN(), roleNames: [] });
-    await applyAccess(userId, EMAIL, DN(), [], '', null, 'admin@example.invalid', fakeReq);
+    await applyAccess(userId, EMAIL, DN(), [], [], null, 'admin@example.invalid', fakeReq);
     expect(mockPutMapping).toHaveBeenCalledWith(expect.anything(), DN(), [], 'admin@example.invalid', undefined);
     expect(await entitled()).toBe(false);
     expect(mockRevoke).toHaveBeenCalledTimes(1);

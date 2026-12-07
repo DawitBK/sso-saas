@@ -142,7 +142,7 @@ async function assign(userId: string, email: string, dmsRole: string, gmsRole: s
   // the admin console's own UI against realistic names/roles, but a real SSO
   // login by one of these accounts would still be rejected by GMS pending an
   // office pick on that user's own page (see GMS_OFFICE_SCOPED_ROLES).
-  await applyAccess(userId, email, personalGroupDn(userId), dmsRole ? [dmsRole] : [], gmsRole, null, ACTOR_EMAIL, fakeReq());
+  await applyAccess(userId, email, personalGroupDn(userId), dmsRole ? [dmsRole] : [], gmsRole ? [gmsRole] : [], null, ACTOR_EMAIL, fakeReq());
 }
 
 function splitName(fullName: string): { givenName: string; familyName: string } {

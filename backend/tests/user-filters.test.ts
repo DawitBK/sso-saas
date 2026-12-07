@@ -30,6 +30,15 @@ describe('buildUserListFilter', () => {
     }
   });
 
+  it("the platform administrator's own list does not exclude its own account, and still builds a valid clause with nothing typed", () => {
+    expect(buildUserListFilter(base, true).where).toBe('WHERE TRUE');
+    for (const input of [{ ...base, q: 'x' }, { ...base, status: 'active' as const }]) {
+      const w = buildUserListFilter(input, true).where;
+      expect(w).not.toContain('is_platform_admin');
+      expect(w.startsWith('WHERE ')).toBe(true);
+    }
+  });
+
   it('with no filters is just the exclusion', () => {
     const f = buildUserListFilter(base);
     expect(f.params).toEqual([]);

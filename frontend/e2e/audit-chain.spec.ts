@@ -12,20 +12,17 @@ test.describe('Audit chain', () => {
     await login(page);
   });
 
-  test('Verify integrity shows the verdict, lists acknowledged problems with who explained them, and offers an ordinary administrator no way to acknowledge', async ({ page }) => {
+  test('Verify integrity shows an ordinary administrator only the verdict: no counts, no list of problems, no acknowledgements, no way to acknowledge', async ({ page }) => {
     await page.goto('/admin/audit');
     await page.getByRole('button', { name: /verify integrity/i }).click();
     const status = page.getByRole('status').filter({ hasText: /chain/i });
     await expect(status).toBeVisible({ timeout: 30_000 });
     await expect(status).toContainText('Chain intact');
-    await expect(status).toContainText(/acknowledged/);
-
-    await expect(page.getByRole('heading', { name: 'Problems found in the chain' })).toBeVisible();
-    const rows = page.getByTestId('chain-breaks').locator('tbody tr');
-    expect(await rows.count()).toBeGreaterThanOrEqual(10);
-    await expect(rows.first()).toContainText('An entry was edited');
-    await expect(rows.first()).toContainText('Acknowledged');
-    await expect(rows.first()).toContainText('Dev data only');
+    await expect(status).toContainText('The audit log passed its integrity check.');
+    // Counts, ranges, problems and who explained them could all name rows that are hidden from this viewer, so none of it is sent.
+    await expect(status).not.toContainText(/acknowledged|recomputed|sequence/i);
+    await expect(page.getByRole('heading', { name: 'Problems found in the chain' })).toHaveCount(0);
+    await expect(page.getByTestId('chain-breaks')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Acknowledge…/ })).toHaveCount(0);
     await page.screenshot({ path: 'test-results/audit-chain.png', fullPage: true });
   });
@@ -37,7 +34,7 @@ test.describe('Audit chain', () => {
     // (a break's message may say "entry_hash" in words; what must not travel is the pinned values themselves)
     expect(text).not.toMatch(/"pin"|"fingerprint"|"entryHash"|"previousHash"/);
     const json = JSON.parse(text);
-    expect(json.data.viewerIsPlatformAdmin).toBe(false);
+    expect(json.data.canAcknowledge).toBe(false);
     expect(json.data.chain.valid).toBe(true);
   });
 
@@ -47,7 +44,7 @@ test.describe('Audit chain', () => {
       data: { sequenceNumber: '5', kind: 'hash', reason: 'Trying to acknowledge without being the platform administrator.', csrf: first.data.csrf },
     });
     expect(res.status()).toBe(403);
-    expect((await res.json()).error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect((await res.json()).error.code).toBe('ERR-FORBIDDEN');
   });
 
   test('System health lists the audit log check and it is working', async ({ page }) => {

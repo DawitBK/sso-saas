@@ -50,7 +50,7 @@ test.describe('parseRefusal', () => {
     }
   });
   test('an ordinary 403 or a malformed body is not a refusal', () => {
-    expect(parseRefusal(403, body('ERR-PLATFORM-ADMIN-ONLY'))).toBeNull();
+    expect(parseRefusal(403, body('ERR-FORBIDDEN'))).toBeNull();
     expect(parseRefusal(403, null)).toBeNull();
     expect(parseRefusal(403, { error: 'x' })).toBeNull();
   });

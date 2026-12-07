@@ -23,13 +23,13 @@ export interface LoginFilter {
 const REASON = /^[a-z_]{1,40}$/;
 
 /** Selects over `idp_login_events e LEFT JOIN idp_users u ON lower(u.email) = e.email`. */
-export function buildLoginFilter(input: LoginFilterInput): LoginFilter {
+export function buildLoginFilter(input: LoginFilterInput, viewerIsPlatformAdmin = false): LoginFilter {
   const params: unknown[] = [];
   const add = (v: unknown): string => {
     params.push(v);
     return `$${params.length}`;
   };
-  const clauses: string[] = ['(u.id IS NULL OR NOT u.is_platform_admin)'];
+  const clauses: string[] = viewerIsPlatformAdmin ? [] : ['(u.id IS NULL OR NOT u.is_platform_admin)'];
   if (input.success === true || input.success === false) clauses.push(`e.success = ${add(input.success)}`);
   const q = (input.q ?? '').trim();
   if (q) {
@@ -40,5 +40,5 @@ export function buildLoginFilter(input: LoginFilterInput): LoginFilter {
   if (reason && REASON.test(reason)) clauses.push(`e.reason = ${add(reason)}`);
   if (input.from) clauses.push(`e.created_at >= ${add(input.from)}::date`);
   if (input.to) clauses.push(`e.created_at < ${add(input.to)}::date + 1`);
-  return { where: `WHERE ${clauses.join('\n  AND ')}`, params };
+  return { where: clauses.length ? `WHERE ${clauses.join('\n  AND ')}` : 'WHERE TRUE', params };
 }

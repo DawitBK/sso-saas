@@ -16,7 +16,7 @@ import { writeAudit } from '../../admin/audit.js';
 import { csvCell, csvRow, sendCsv } from '../../http/csv.js';
 import { resolveUserListQuery } from '../../admin/services/user-query.js';
 import { selfDisableRefusal } from '../../admin/user-guards.js';
-import { isPlatformAdminId } from '../../auth/platform-admin.js';
+import { isPlatformAdminId, isPlatformAdminSession } from '../../auth/platform-admin.js';
 import { disableWarning, revokeAllSessions } from '../../auth/revoke.js';
 import { pool } from '../../db/pool.js';
 import type { PortalSession } from '../../portal/session.js';
@@ -39,7 +39,7 @@ export function usersBulkRouter(): Router {
   router.get('/export', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const session = (req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
-      const resolved = await resolveUserListQuery(req.query as Record<string, unknown>, String(res.locals.requestId ?? ''));
+      const resolved = await resolveUserListQuery(req.query as Record<string, unknown>, String(res.locals.requestId ?? ''), await isPlatformAdminSession(session));
       if (!resolved.ok) {
         sendError(res, resolved.status, resolved.code, resolved.message);
         return;

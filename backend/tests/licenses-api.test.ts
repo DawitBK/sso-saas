@@ -119,7 +119,7 @@ describe('access', () => {
     for (const [m, p] of [['GET', '/api/v1/admin/licenses'], ['PUT', '/api/v1/admin/licenses/gms'], ['POST', '/api/v1/admin/licenses/gms/extend'], ['DELETE', '/api/v1/admin/licenses/gms'], ['GET', '/api/v1/admin/licenses/gms/events']] as const) {
       const r = await call(m, p, gmsLicense);
       expect(r.status).toBe(403);
-      expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+      expect(r.json.error.code).toBe('ERR-FORBIDDEN');
     }
     expect((await pool.query('SELECT COUNT(*)::int AS n FROM licenses')).rows[0].n).toBe(0);
     expect(mockAudit).not.toHaveBeenCalled();
@@ -167,7 +167,7 @@ describe('save (PUT)', () => {
     const r = await call('PUT', '/api/v1/admin/licenses/gms', gmsLicense);
     expect(r.status).toBe(201);
     expect(r.json.data.action).toBe('create');
-    expect(r.json.data.license).toMatchObject({ system: 'gms', customer: 'Example Corp', expiresAt: '2030-01-01T23:59:59.999Z', graceDays: 14, warnDays: 30, maxUsers: 50, modules: ['visits', 'scheduling'], version: expect.any(Number), updatedBy: 'platform' });
+    expect(r.json.data.license).toMatchObject({ system: 'gms', customer: 'Example Corp', expiresAt: '2030-01-01T23:59:59.999Z', graceDays: 14, warnDays: 30, maxUsers: 50, modules: ['visits', 'scheduling'], version: expect.any(Number), updatedBy: 'Platform administrator' }); // the server says how the account reads; the stored actor below stays 'platform'
     expect(r.json.data.computed.state).toBe('active');
 
     const events = (await pool.query("SELECT action, actor, version, before, after FROM license_events WHERE id > $1 AND system = 'gms'", [baselineEventId])).rows;
@@ -452,7 +452,7 @@ describe('GET /licenses/status and /license/status (SSO itself)', () => {
     for (const p of ['/api/v1/licenses/status', '/api/v1/license/status']) {
       const r = await call('GET', p);
       expect(r.status).toBe(403);
-      expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+      expect(r.json.error.code).toBe('ERR-FORBIDDEN');
     }
   });
 

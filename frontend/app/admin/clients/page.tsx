@@ -33,7 +33,7 @@ interface Client {
   usage: { activeGrants: number; activeRefreshTokens: number; activeAccessTokens: number; lastTokenIssuedAt: string | null };
   entitledUsers: number | null;
 }
-interface ClientsData { clients: Client[]; viewerIsPlatformAdmin: boolean; protectedClients: string[]; csrf: string }
+interface ClientsData { clients: Client[]; canEdit: boolean; protectedClients: string[]; csrf: string }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   return (
@@ -179,7 +179,7 @@ export default function ClientsPage() {
   if (query.isPending) return <PageSkeleton rows={3} />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} title="Applications could not be loaded" />;
 
-  const { clients, viewerIsPlatformAdmin, protectedClients } = query.data;
+  const { clients, canEdit, protectedClients } = query.data;
 
   return (
     <>
@@ -188,7 +188,6 @@ export default function ClientsPage() {
           <h1>Applications</h1>
           <p>
             The systems that sign in through SSO: their addresses, whether they are switched on, their secrets and how much they are used.
-            {viewerIsPlatformAdmin ? '' : ' Changes here belong to the platform administrator; you can see everything but the secrets.'}
           </p>
         </div>
       </div>
@@ -262,7 +261,7 @@ export default function ClientsPage() {
               <KeyRound size={12} aria-hidden="true" style={{ verticalAlign: '-1px' }} /> Secret: {secretAge(c)}. Last changed {timeAgo(c.updatedAt)}{c.updatedBy ? ` by ${c.updatedBy}` : ''}.
             </p>
 
-            {viewerIsPlatformAdmin ? (
+            {canEdit ? (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
                 {!isProtected ? (
                   <button type="button" className="admin-btn secondary" disabled={busy} onClick={() => openEdit(c)}>

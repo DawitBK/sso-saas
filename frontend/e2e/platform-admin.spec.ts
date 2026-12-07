@@ -29,7 +29,7 @@ test.describe('Platform administrator', () => {
 
   test('is recognised as the platform administrator, and sees the Keys page and its controls', async ({ page }) => {
     const verify = await (await page.request.get('/api/v1/admin/audit/verify')).json();
-    expect(verify.data.viewerIsPlatformAdmin).toBe(true);
+    expect(verify.data.canAcknowledge).toBe(true);
     await page.goto('/admin/keys');
     await expect(page.getByRole('button', { name: /rotate signing key/i })).toBeVisible();
     await expect(page.getByRole('link', { name: /^keys$/i }).first()).toBeVisible();

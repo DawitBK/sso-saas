@@ -3,7 +3,7 @@
  * admin-mutations.router.ts), driven over real HTTP. Admin authentication, the platform-administrator check and the chain itself are mocked
  * (the chain's own behaviour is proved in audit-chain.test.ts); what is proved here is who may do what and what the browser is sent.
  *
- * Proves: an ordinary administrator is refused with 403 and nothing is recorded; a missing or wrong CSRF token is refused; the platform
+ * Proves: an ordinary administrator is refused with the ordinary "no permission" reply (never one that names the platform administrator) and nothing is recorded; a missing or wrong CSRF token is refused; the platform
  * administrator can acknowledge; the verifier's server-side `pin` never reaches the browser; and each refusal from the chain
  * (not reported, already acknowledged, kind that cannot be acknowledged, reason too short) arrives as the right status and code.
  */
@@ -40,6 +40,9 @@ jest.mock('../src/admin/audit.js', () => {
     ChainAcknowledgementError,
     MIN_ACK_REASON_LENGTH: 20,
     writeAudit: jest.fn(async () => undefined),
+    // What a viewer is shown is the real code under test, not a mock.
+    presentAuditRows: jest.requireActual('../src/admin/audit.js').presentAuditRows,
+    presentChainVerification: jest.requireActual('../src/admin/audit.js').presentChainVerification,
     recentAudit: jest.fn(),
     countAuditRows: jest.fn(),
     verifyAuditChain: (...a: unknown[]) => mockVerify(...a),
@@ -110,17 +113,35 @@ afterAll(async () => {
 });
 
 describe('GET /audit/verify', () => {
-  it('lists the breaks, tells the page whether the viewer may acknowledge, and never sends the pin', async () => {
+  it('lists the breaks only to the platform administrator, and never sends the pin to anybody', async () => {
+    mockVerify.mockResolvedValue(withPin(false));
+    state.platform = true;
+    const asOwner = await call('GET', '/audit/verify');
+    expect(asOwner.status).toBe(200);
+    expect(asOwner.json.data.canAcknowledge).toBe(true);
+    expect(asOwner.json.data.minReasonLength).toBe(20);
+    expect(asOwner.json.data.chain.breaks[0]).toMatchObject({ sequenceNumber: '3', kind: 'hash', acknowledgeable: true });
+    expect(asOwner.json.data.chain.checked).toBe(5);
+    expect(JSON.stringify(asOwner.json)).not.toMatch(/secret-entry-hash|secret-prev|secret-fingerprint|"pin"/);
+  });
+
+  it('tells an ordinary administrator only whether the log holds: no counts, ranges, entries or acknowledgements (they could name rows hidden from them)', async () => {
     mockVerify.mockResolvedValue(withPin(false));
     const asAdmin = await call('GET', '/audit/verify');
     expect(asAdmin.status).toBe(200);
-    expect(asAdmin.json.data.viewerIsPlatformAdmin).toBe(false);
-    expect(asAdmin.json.data.minReasonLength).toBe(20);
-    expect(asAdmin.json.data.chain.breaks[0]).toMatchObject({ sequenceNumber: '3', kind: 'hash', acknowledgeable: true });
-    expect(JSON.stringify(asAdmin.json)).not.toMatch(/secret-entry-hash|secret-prev|secret-fingerprint|"pin"/);
+    expect(asAdmin.json.data.canAcknowledge).toBe(false);
+    const chain = asAdmin.json.data.chain;
+    expect(chain).toMatchObject({ valid: false, checked: 0, breaks: [], acknowledgedBreaks: 0, truncated: false });
+    expect(chain.fromSequence).toBeUndefined();
+    expect(chain.brokenAtSequence).toBeUndefined();
+    expect(chain.message).toMatch(/failed its integrity check/);
+    // Nothing in the whole answer names the account that is hidden from them.
+    expect(JSON.stringify(asAdmin.json)).not.toMatch(/platform|secret-entry-hash|secret-prev|secret-fingerprint|"pin"|sequence/i);
 
-    state.platform = true;
-    expect((await call('GET', '/audit/verify')).json.data.viewerIsPlatformAdmin).toBe(true);
+    mockVerify.mockResolvedValue(withPin(true));
+    const intact = (await call('GET', '/audit/verify')).json.data.chain;
+    expect(intact).toMatchObject({ valid: true, checked: 0, breaks: [] });
+    expect(intact.message).toBe('The audit log passed its integrity check.');
   });
 
   it('remembers the outcome, so the health check reports it without anyone opening the page', async () => {
@@ -136,7 +157,9 @@ describe('POST /audit/chain-acknowledgements', () => {
   it('refuses an ordinary administrator and records nothing', async () => {
     const r = await call('POST', '/audit/chain-acknowledgements', body);
     expect(r.status).toBe(403);
-    expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(r.json.error.code).toBe('ERR-FORBIDDEN');
+    expect(r.json.error.message).toBe('You do not have permission to do that.');
+    expect(JSON.stringify(r.json)).not.toMatch(/platform/i);
     expect(mockAck).not.toHaveBeenCalled();
   });
 

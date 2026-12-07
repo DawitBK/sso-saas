@@ -105,7 +105,7 @@ describe('changing addresses', () => {
   it('is the platform administrator’s alone', async () => {
     const r = await call('PUT', '/edams/uris', { redirectUris: ['https://x.example/cb'], postLogoutRedirectUris: [] });
     expect(r.status).toBe(403);
-    expect(json(r).error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(json(r).error.code).toBe('ERR-FORBIDDEN');
     expect(mockAudit).not.toHaveBeenCalled();
   });
 

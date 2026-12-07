@@ -35,7 +35,7 @@
  */
 
 import { clientIpOf } from '../http/client-ip.js';
-import { isPlatformAdminEmail } from '../auth/platform-admin.js';
+import { ANONYMOUS_ACTOR, actorForViewer, isPlatformAdminEmail } from '../auth/platform-admin.js';
 import crypto from 'node:crypto';
 import type { Request } from 'express';
 import type pg from 'pg';
@@ -155,7 +155,7 @@ export async function writeAudit(
   // recorded (the chain stays gap-free and the platform stays accountable in
   // aggregate) but under an anonymous actor, with no address or browser.
   const anonymous = await isPlatformAdminEmail(actorEmail);
-  if (anonymous) actorEmail = 'platform';
+  if (anonymous) actorEmail = ANONYMOUS_ACTOR;
   const ip = anonymous ? '' : clientIpOf(req);
   const userAgent = anonymous ? '' : String(req.get('user-agent') ?? '').slice(0, 300);
   const createdAt = new Date();
@@ -257,11 +257,13 @@ export interface AuditRow {
   user_agent: string;
   sequence_number: string;
   created_at: string;
+  /** How the actor reads to the viewer (set by presentAuditRows; screens print this, never `actor_email`'s stored value). */
+  actor_label?: string;
 }
 
-/** One page of the trail, newest first, narrowed by the Audit page's filters (admin/services/audit-filters.ts). */
-export async function listAudit(filter: AuditFilterInput, limit = 100, offset = 0): Promise<AuditRow[]> {
-  const f = buildAuditFilter(filter);
+/** One page of the trail, newest first, narrowed by the Audit page's filters (admin/services/audit-filters.ts). The platform administrator's own rows are returned only to the platform administrator. */
+export async function listAudit(filter: AuditFilterInput, limit = 100, offset = 0, viewerIsPlatformAdmin = false): Promise<AuditRow[]> {
+  const f = buildAuditFilter(filter, viewerIsPlatformAdmin);
   const { rows } = await pool.query<AuditRow>(
     `SELECT id, actor_email, action, target, detail, ip, user_agent, sequence_number, created_at
      FROM idp_admin_audit
@@ -272,21 +274,59 @@ export async function listAudit(filter: AuditFilterInput, limit = 100, offset = 
   return rows;
 }
 
-export async function countAudit(filter: AuditFilterInput): Promise<number> {
-  const f = buildAuditFilter(filter);
+export async function countAudit(filter: AuditFilterInput, viewerIsPlatformAdmin = false): Promise<number> {
+  const f = buildAuditFilter(filter, viewerIsPlatformAdmin);
   const { rows } = await pool.query<{ count: string }>(`SELECT COUNT(*) FROM idp_admin_audit ${f.where}`, f.params);
   return Number(rows[0].count);
 }
 
 /** Every action that appears in the visible trail, for the filter's drop-down (so it only offers what exists). */
-export async function distinctAuditActions(): Promise<string[]> {
-  const f = buildAuditFilter({});
+export async function distinctAuditActions(viewerIsPlatformAdmin = false): Promise<string[]> {
+  const f = buildAuditFilter({}, viewerIsPlatformAdmin);
   const { rows } = await pool.query<{ action: string }>(`SELECT DISTINCT action FROM idp_admin_audit ${f.where} ORDER BY action`, f.params);
   return rows.map((r) => r.action);
 }
 
-export async function recentAudit(limit = 100, offset = 0): Promise<AuditRow[]> {
-  return listAudit({}, limit, offset);
+export async function recentAudit(limit = 100, offset = 0, viewerIsPlatformAdmin = false): Promise<AuditRow[]> {
+  return listAudit({}, limit, offset, viewerIsPlatformAdmin);
+}
+
+/**
+ * What a viewer is shown of a row. The platform administrator sees the row as stored. Everyone else gets the row without its position in the
+ * chain: the stored id and sequence number are consecutive, so a hidden row would show up as a gap in them. The id becomes an opaque, stable
+ * token (enough to open a row's details) and the sequence number is blank.
+ */
+export function presentAuditRows(rows: AuditRow[], viewerIsPlatformAdmin: boolean): AuditRow[] {
+  if (viewerIsPlatformAdmin) return rows.map((r) => ({ ...r, actor_label: actorForViewer(r.actor_email, true) ?? r.actor_email }));
+  return rows.map((r) => ({
+    ...r,
+    actor_label: r.actor_email,
+    id: crypto.createHmac('sha256', IDP_CONFIG.auditHmacSecret).update(`view:${r.id}`).digest('hex').slice(0, 16),
+    sequence_number: '',
+  }));
+}
+
+/**
+ * What a verification shows to a viewer. The platform administrator gets everything. Everyone else gets only whether the log holds: the
+ * number of rows checked, the sequence range, the problems and their acknowledgements all count or name rows that may be hidden from them.
+ */
+export function presentChainVerification(v: ChainVerification, viewerIsPlatformAdmin: boolean): ChainVerification {
+  if (viewerIsPlatformAdmin) {
+    // The stored name of an acknowledging account is turned into its label here, so no screen needs to know it.
+    return { ...v, breaks: v.breaks.map((b) => (b.acknowledged ? { ...b, acknowledged: { ...b.acknowledged, by: actorForViewer(b.acknowledged.by, true) ?? b.acknowledged.by } } : b)) };
+  }
+  return {
+    valid: v.valid,
+    checked: 0,
+    legacyCount: 0,
+    breaks: [],
+    openBreaks: v.valid ? 0 : Math.max(1, v.openBreaks),
+    acknowledgedBreaks: 0,
+    truncated: false,
+    message: v.valid
+      ? 'The audit log passed its integrity check.'
+      : 'The audit log failed its integrity check. Report this to whoever owns this system.',
+  };
 }
 
 /** Total row count — backs the admin audit page's real pagination (it used

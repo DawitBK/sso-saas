@@ -216,7 +216,7 @@ describe('a broken audit log locks the platform, and the owner can still acknowl
     state.platform = false;
     const nonOwner = await call('POST', ACK, { body, session: 'sessAdmin' });
     expect(nonOwner.status).toBe(403);
-    expect(nonOwner.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(nonOwner.json.error.code).toBe('ERR-FORBIDDEN');
     state.platform = true;
     // the right owner, a valid authorisation, but no CSRF token: refused, and the ticket is not spent on a 4xx
     const ticket = await ticketFor('audit.chain.acknowledge', firstBreak);

@@ -1,9 +1,11 @@
 /**
  * The Audit page's filters, as SQL. Pure: builds text and parameters and touches nothing, so every combination is tested without a
  * database. The platform administrator exclusions are part of the base clause and no filter can remove them (the same three
- * predicates the unfiltered list has always carried: its own email as actor or target, and its id inside the detail).
+ * predicates the unfiltered list has always carried: its own email as actor or target, and its id inside the detail), and so is a fourth:
+ * the rows the platform administrator's own actions are written under (the anonymous actor). Only the platform administrator, looking at
+ * the trail itself, sees those rows; for everyone else they do not exist.
  */
-import { PA_EMAILS_SQL, PA_IDS_SQL } from '../../auth/platform-admin.js';
+import { ANONYMOUS_ACTOR, AUDIT_DETAIL_NAMES_NO_PA_SQL, PA_EMAILS_SQL } from '../../auth/platform-admin.js';
 
 export interface AuditFilterInput {
   /** Free text: matches the actor, the target or the action. */
@@ -24,17 +26,18 @@ export interface AuditFilter {
 
 const ACTION = /^[a-z_]+(\.[a-z_]+)*\.?$/;
 
-export function buildAuditFilter(input: AuditFilterInput): AuditFilter {
+export function buildAuditFilter(input: AuditFilterInput, viewerIsPlatformAdmin = false): AuditFilter {
   const params: unknown[] = [];
   const add = (v: unknown): string => {
     params.push(v);
     return `$${params.length}`;
   };
-  const clauses: string[] = [
-    `lower(actor_email) NOT IN ${PA_EMAILS_SQL}`,
-    `lower(target) NOT IN ${PA_EMAILS_SQL}`,
-    `coalesce(detail->>'userId', '') NOT IN ${PA_IDS_SQL}`,
-  ];
+  // Everybody else never sees a row the platform administrator made, is the subject of, or is named in. The platform administrator sees the whole trail
+  // (owner decision: it sees everything, as it does in DMS, GMS and DCC); its own anonymised acts read as "Platform administrator" to it (presentAuditRows).
+  // The anonymous actor is a constant of ours, never a request value, so it is written into the text like the other platform administrator predicates.
+  const clauses: string[] = viewerIsPlatformAdmin
+    ? []
+    : [`lower(actor_email) NOT IN ${PA_EMAILS_SQL}`, `lower(target) NOT IN ${PA_EMAILS_SQL}`, AUDIT_DETAIL_NAMES_NO_PA_SQL, `lower(actor_email) <> '${ANONYMOUS_ACTOR}'`];
 
   const q = (input.q ?? '').trim();
   if (q) {
@@ -54,5 +57,6 @@ export function buildAuditFilter(input: AuditFilterInput): AuditFilter {
   if (input.from) clauses.push(`created_at >= ${add(input.from)}::date`);
   if (input.to) clauses.push(`created_at < ${add(input.to)}::date + 1`);
 
-  return { where: `WHERE ${clauses.join('\n  AND ')}`, params };
+  // The platform administrator's own view with no filter typed has no condition at all: a bare `WHERE` would be a syntax error.
+  return { where: clauses.length ? `WHERE ${clauses.join('\n  AND ')}` : '', params };
 }

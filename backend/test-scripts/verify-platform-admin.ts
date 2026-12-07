@@ -194,19 +194,19 @@ async function main() {
 
   console.log('\nthe IdP administrator group is downgraded below the platform admin');
   const keyGen = await call('POST', '/keys/generate', ckAdmin, {});
-  check('an IdP admin cannot generate a signing key', keyGen.status === 403 && keyGen.data?.error?.code === 'ERR-PLATFORM-ADMIN-ONLY', `(${keyGen.status} ${dump(keyGen.data).slice(0, 100)})`);
+  check('an IdP admin cannot generate a signing key', keyGen.status === 403 && keyGen.data?.error?.code === 'ERR-FORBIDDEN', `(${keyGen.status} ${dump(keyGen.data).slice(0, 100)})`);
   const keyRetire = await call('POST', '/keys/some-kid/retire', ckAdmin, {});
-  check('an IdP admin cannot retire or withdraw a signing key', keyRetire.status === 403 && keyRetire.data?.error?.code === 'ERR-PLATFORM-ADMIN-ONLY');
+  check('an IdP admin cannot retire or withdraw a signing key', keyRetire.status === 403 && keyRetire.data?.error?.code === 'ERR-FORBIDDEN');
   const keysAsAdmin = await call('GET', '/keys', ckAdmin);
-  check('an IdP admin cannot even list the signing keys', keysAsAdmin.status === 403 && keysAsAdmin.data?.error?.code === 'ERR-PLATFORM-ADMIN-ONLY', `(${keysAsAdmin.status})`);
+  check('an IdP admin cannot even list the signing keys', keysAsAdmin.status === 403 && keysAsAdmin.data?.error?.code === 'ERR-FORBIDDEN', `(${keysAsAdmin.status})`);
   const keysAsPa = await call('GET', '/keys', ckPa);
   check('the platform admin can list the signing keys and manage them', keysAsPa.status === 200 && keysAsPa.data?.data?.canManage === true, `(${keysAsPa.status})`);
   const grantAdmin = await call('POST', `/users/${victim}/groups`, ckAdmin, { group_dn: IDP_CONFIG.adminGroup });
-  check('an IdP admin cannot make someone an IdP admin', grantAdmin.status === 403 && grantAdmin.data?.error?.code === 'ERR-PLATFORM-ADMIN-ONLY', `(${grantAdmin.status} ${dump(grantAdmin.data).slice(0, 100)})`);
+  check('an IdP admin cannot make someone an IdP admin', grantAdmin.status === 403 && grantAdmin.data?.error?.code === 'ERR-FORBIDDEN', `(${grantAdmin.status} ${dump(grantAdmin.data).slice(0, 100)})`);
   const revokeAdmin = await call('POST', `/users/${idpAdmin}/groups/remove`, ckAdmin, { group_dn: IDP_CONFIG.adminGroup });
-  check('nor remove another IdP admin', revokeAdmin.status === 403 && revokeAdmin.data?.error?.code === 'ERR-PLATFORM-ADMIN-ONLY');
+  check('nor remove another IdP admin', revokeAdmin.status === 403 && revokeAdmin.data?.error?.code === 'ERR-FORBIDDEN');
   const viaAccess = await call('POST', `/users/${victim}/access`, ckAdmin, { is_admin: 'on', dms_role: [], gms_role: '' });
-  check('nor through the access form checkbox', viaAccess.status === 403 && viaAccess.data?.error?.code === 'ERR-PLATFORM-ADMIN-ONLY', `(${viaAccess.status} ${dump(viaAccess.data).slice(0, 100)})`);
+  check('nor through the access form checkbox', viaAccess.status === 403 && viaAccess.data?.error?.code === 'ERR-FORBIDDEN', `(${viaAccess.status} ${dump(viaAccess.data).slice(0, 100)})`);
   const inAdminGroup = (await seed.query('SELECT count(*)::int n FROM idp_user_groups WHERE user_id=$1 AND group_dn=$2', [victim, IDP_CONFIG.adminGroup])).rows[0].n;
   check('and the victim did not become an IdP admin', inAdminGroup === 0);
 

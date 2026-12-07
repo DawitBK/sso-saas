@@ -12,6 +12,7 @@ import { logger } from '../logging/logger.js';
 import { IDP_CONFIG } from '../config.js';
 import { pool } from '../db/pool.js';
 import { getGrantedRoles, setGrantedRoles } from '../auth/client-user-roles.js';
+import { resolveGmsRolesDetailedByEmail } from '../auth/client-role-claims.js';
 import { revokeAllSessions } from '../auth/revoke.js';
 import { parseOrSendError } from '../validation/parse.js';
 import { EmailParamSchema, SetRolesBodySchema } from './gms-role-grants.schemas.js';
@@ -104,11 +105,15 @@ export function gmsRoleGrantsRouter(): Router {
     // GMS cannot read or learn anything about the platform administrator through this
     // interface: it answers as it does for an address with no grants at all.
     if (await isPlatformAdminEmail(parsedParams.data.email)) {
-      res.json({ success: true, data: { roles: [] } });
+      res.json({ success: true, data: { roles: [], effective: { roles: [], source: 'default' } } });
       return;
     }
-    const roles = await getGrantedRoles(parsedParams.data.email.toLowerCase(), 'gms');
-    res.json({ success: true, data: { roles } });
+    // `roles` stays what it always was: the explicit per-user GRANTS only. `effective` is what the bridge would give this person
+    // (grant, else directory-group mapping, else the guest fallback) and is what GMS must use at refresh and native sign-in, so
+    // that all three ways of getting a GMS token agree (resolveGmsRolesDetailedByEmail is the one rule, auth/client-role-claims.ts).
+    const email = parsedParams.data.email.toLowerCase();
+    const [roles, effective] = await Promise.all([getGrantedRoles(email, 'gms'), resolveGmsRolesDetailedByEmail(email)]);
+    res.json({ success: true, data: { roles, effective } });
   });
 
   router.put('/users/:email/roles', async (req: Request, res: Response) => {

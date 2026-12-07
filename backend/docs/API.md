@@ -360,7 +360,7 @@ List all groups in the system. `?q=` narrows by a piece of the group name (case-
 
 | Method and path | Who | What |
 |---|---|---|
-| `GET /api/v1/admin/clients` | any console administrator | Every client: `clientId`, `name`, `active`, `scopes`, `grantTypes`, `redirectUris`, `postLogoutRedirectUris`, `urisDrift`, `secretIsDevDefault`, `secretRotatedAt`, `usage`, `entitledUsers`, `secretNote`. Never the secret. Also `viewerIsPlatformAdmin`, `protectedClients`, `csrf`. |
+| `GET /api/v1/admin/clients` | any console administrator | Every client: `clientId`, `name`, `active`, `scopes`, `grantTypes`, `redirectUris`, `postLogoutRedirectUris`, `urisDrift`, `secretIsDevDefault`, `secretRotatedAt`, `usage`, `entitledUsers`, `secretNote`. Never the secret. Also `canEdit`, `protectedClients`, `csrf`. |
 | `GET /api/v1/admin/clients/:clientId` | any console administrator | One client. 404 for an id that is not one of the deployment's clients. |
 | `GET /api/v1/admin/clients/:clientId/users` | any console administrator | The people who may open the application. |
 | `PUT /api/v1/admin/clients/:clientId/uris` | platform administrator | `{ redirectUris, postLogoutRedirectUris, csrf }`. https only (http on a loopback host outside production), no wildcard, no fragment, at most 20. The GMS bridge's own callback must stay registered. |
@@ -461,7 +461,8 @@ List signing keys.
 
 #### GET /api/v1/admin/audit
 
-Audit log with pagination.
+Audit log with pagination. Rows written under the anonymous actor (the platform administrator's own actions) are returned only to that account; for every other administrator they are absent from the list, its total and the
+action drop-down, and rows carry an opaque `id` and an empty `sequence_number` so a hidden row cannot show as a gap. The CSV export follows the same rule.
 
 **Authentication:** Required (Admin)
 
@@ -685,6 +686,34 @@ Update user details.
 }
 ```
 
+#### POST /api/v1/admin/users/:id/access
+
+Save a person’s whole access (DMS roles, GMS roles, office, IdP administrator).
+
+**Authentication:** Required (Admin)
+
+**Request Body:**
+```json
+{
+  "csrf": "csrf-token",
+  "dms_role": ["APPROVER"],
+  "gms_roles": ["host", "reception"],
+  "office_id": 2,
+  "is_admin": false
+}
+```
+
+`dms_role` and `gms_roles` (or the older single `gms_role`) must both be sent: use `[]` to remove access. The roles sent are the EXACT set: SSO stores it as the person’s own GMS grant, clears the roles their own group used to give, and writes the same set into GMS’s role table, so a role left out is really removed in GMS. Removing a role (or any change) ends the person’s sessions. `gms_roles: []` is no GMS access (GMS is set to `guest`).
+
+**Response:** `{ "data": { "ok": true } }`
+
+**Errors:**
+- `400 ERR-VALIDATION-FAILED`: unknown GMS role
+- `400 ERR-OFFICE-REQUIRED`: an office-scoped GMS role with no office
+- `422 ERR-ACCESS-INCOMPLETE`: neither `gms_roles` nor `gms_role`, or no `dms_role`
+- `422` / `409`: GMS refused the roles (its message is shown); nothing was changed
+- `503` / `502`: GMS could not be reached or failed; nothing was changed
+
 #### POST /api/v1/admin/users/:id/reset-password
 
 Reset user password (forces change on next login).
@@ -861,8 +890,13 @@ Retire a signing key.
              "breaks": [ { "sequenceNumber": "88", "kind": "hash", "message": "Entry 88 was modified: ...", "acknowledgeable": true },
                          { "sequenceNumber": "5", "kind": "hash", "message": "...", "acknowledgeable": true,
                            "acknowledged": { "by": "platform", "at": "2026-10-11T08:00:00.000Z", "reason": "..." } } ] },
-  "viewerIsPlatformAdmin": false, "minReasonLength": 20, "csrf": "..." } }
+  "canAcknowledge": true, "minReasonLength": 20, "csrf": "..." } }
 ```
+
+That is the full answer, and only the one account allowed to acknowledge a break receives it. **Everyone else gets only the verdict:**
+`{ "chain": { "valid": true, "checked": 0, "legacyCount": 0, "breaks": [], "openBreaks": 0, "acknowledgedBreaks": 0, "truncated": false, "message": "The audit log passed its integrity check." }, "canAcknowledge": false, ... }`
+(an invalid log reads "The audit log failed its integrity check. Report this to whoever owns this system."). A count, a sequence range, a problem or an acknowledgement
+could each name an entry that is hidden from that viewer, so none of them is sent.
 
 `kind` is `hash` (an entry was edited), `linkage` (one is missing or inserted), `ordering`, `head` (the start was deleted), `tail` (the end was deleted or the last entry
 edited) or `empty`. `valid` is true when every problem is acknowledged. The server-side pin (hashes and content fingerprint) is never sent.
@@ -870,7 +904,7 @@ edited) or `empty`. `valid` is true when every problem is acknowledged. The serv
 `POST` (**platform administrator only**, CSRF) `{ sequenceNumber, kind, reason, csrf }` records that one currently-reported break is known and harmless. The reason must be
 20 to 2000 characters. Only `hash`, `linkage`, `ordering` and `head` can be acknowledged; `tail` and `empty` mean recent entries are missing (restore from a backup). The
 acknowledgement is pinned to the row as it is (a row altered again later is a new open break) and is itself appended to the chain in the same transaction. Errors:
-`403 ERR-PLATFORM-ADMIN-ONLY`, `403 ERR-INVALID-CSRF`, `404 ERR-CHAIN-BREAK-NOT-FOUND`, `409 ERR-CHAIN-BREAK-ACKNOWLEDGED`, `422 ERR-CHAIN-BREAK-NOT-ACKNOWLEDGEABLE`,
+`403 ERR-FORBIDDEN` (anyone else: the ordinary "no permission" reply, which never says who may), `403 ERR-INVALID-CSRF`, `404 ERR-CHAIN-BREAK-NOT-FOUND`, `409 ERR-CHAIN-BREAK-ACKNOWLEDGED`, `422 ERR-CHAIN-BREAK-NOT-ACKNOWLEDGEABLE`,
 `400 ERR-VALIDATION-FAILED`.
 
 ### Password reset requests (no email)
@@ -899,5 +933,5 @@ Contract: `/docs/operations/PLATFORM-LICENSING.md`. All paths are under `/api/v1
 | `DELETE /api/v1/admin/licenses/:system` | platform administrator, CSRF | Revoke: the system returns to "no licence". `404 ERR-LICENSE-NOT-FOUND` when there is none. |
 | `GET /api/v1/admin/licenses/:system/events?limit=` | platform administrator | The history of one system. |
 
-Errors: `403 ERR-PLATFORM-ADMIN-ONLY`, `403 ERR-INVALID-CSRF`, `400 ERR-VALIDATION-FAILED` (with `details: [{ field, message }]`), `404 ERR-LICENSE-SYSTEM-NOT-FOUND`.
+Errors: `403 ERR-FORBIDDEN` (anyone else), `403 ERR-INVALID-CSRF`, `400 ERR-VALIDATION-FAILED` (with `details: [{ field, message }]`), `404 ERR-LICENSE-SYSTEM-NOT-FOUND`.
 While SSO's own licence is expired (and `LICENSE_ENFORCEMENT=enforce`) every non-allowlisted POST/PUT/PATCH/DELETE answers `403 LICENSE_EXPIRED`: see `src/licenses/guard.ts` for the allowlist.

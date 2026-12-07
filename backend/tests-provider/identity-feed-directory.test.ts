@@ -13,7 +13,15 @@ import express from 'express';
 import { startProvider, useScratchDatabase, type Harness } from './harness.js';
 
 const KUP = path.resolve(import.meta.dirname, '../../../kup');
-const sdkRequire = createRequire(path.join(KUP, 'sdk/package.json'));
+// ajv is this package's own dev dependency: borrowing it from the sibling kup/sdk workspace made the test unrunnable anywhere that workspace is absent.
+const sdkRequire = createRequire(import.meta.url);
+// The company tree keeps the shared standards and SDK templates in the kup workspace; a standalone edition carries copies under backend/docs/standards
+// (deploy/saas-sync.cjs, EXTRAS). The first place that has the file wins, so the same test runs in both.
+const shared = (kupRel: string, localRel: string): string => {
+  const found = [path.join(KUP, kupRel), path.join(import.meta.dirname, '..', localRel)].find((p) => fs.existsSync(p));
+  if (!found) throw new Error(`shared file not found: ${kupRel} (also looked for ${localRel})`);
+  return found;
+};
 const AjvCtor = sdkRequire('ajv/dist/2020.js') as typeof import('ajv/dist/2020.js').default;
 
 const IDP = 'urn:examplecorp:resource:idp';
@@ -113,7 +121,7 @@ describe('who may call', () => {
     assert.equal(claims.sub, 'svc-idp');
     assert.equal(claims.client_id, 'svc-idp');
     assert.equal(decodeProtectedHeader(t).typ, 'at+jwt');
-    const schema = JSON.parse(fs.readFileSync(path.join(KUP, 'docs/standards/schemas/service-token.schema.json'), 'utf8'));
+    const schema = JSON.parse(fs.readFileSync(shared('docs/standards/schemas/service-token.schema.json', 'docs/standards/schemas/service-token.schema.json'), 'utf8'));
     const validate = new AjvCtor({ allErrors: true, strict: false }).compile(schema);
     assert.equal(validate({ header: decodeProtectedHeader(t), claims }), true, JSON.stringify(validate.errors));
     // As a token for the IdP itself it verifies against the IdP's own keys; one addressed to DMS does not verify here.
@@ -275,7 +283,7 @@ describe('the identity event feed', () => {
 
   it('END TO END: the SDK consumer follows the real feed with a real service token, applies each event once, and a restart resumes', async () => {
     const { createConsumer, httpFeedFetcher, ServiceTokenClient } = await import('../src/sdk/index.js');
-    for (const f of ['002_feed_consumer.sql']) await pool.query(fs.readFileSync(path.join(KUP, 'sdk/migrations-template', f), 'utf8'));
+    for (const f of ['002_feed_consumer.sql']) await pool.query(fs.readFileSync(shared(`sdk/migrations-template/${f}`, `docs/standards/sdk-migrations-template/${f}`), 'utf8'));
     await pool.query('CREATE TABLE IF NOT EXISTS seen (event_id UUID PRIMARY KEY, type TEXT)');
     const tokens = new ServiceTokenClient({ tokenUrl: `${h.base}/token`, clientId: 'svc-reader', clientSecret: SECRET('reader') });
     const make = () =>
@@ -311,7 +319,7 @@ describe('retention and the shared SDK', () => {
     assert.equal(Number((await pool.query('SELECT count(*) AS n FROM event_log')).rows[0].n), before - 1);
   });
 
-  it('the SDK copy in this repository is byte-identical to the one in the kup workspace', async () => {
+  it('the SDK copy in this repository is byte-identical to the one in the kup workspace', { skip: !fs.existsSync(KUP) && 'there is no kup workspace next to this checkout (a standalone edition)' }, async () => {
     const { hashTree } = await import(path.join(KUP, 'tools/sdk-sync.mjs').replace(/\\/g, '/').replace(/^([A-Za-z]):/, 'file:///$1:'));
     const record = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../src/sdk/SDK_VERSION'), 'utf8'));
     const actual = hashTree(path.join(import.meta.dirname, '../src/sdk'));

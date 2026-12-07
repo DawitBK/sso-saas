@@ -11,6 +11,15 @@ import { useConfirm } from '@shared/ui/Confirm';
 import { formatDateTime, timeAgo } from '@shared/lib/format';
 import { loginReasonLabel } from '@shared/lib/loginReasons';
 import { auditActionLabel } from '@shared/lib/auditLabels';
+import {
+  initialGmsSelection,
+  pendingInGms,
+  removalWarning,
+  removedGmsRoles,
+  sourceNote,
+  ssoAssignedGmsRoles,
+  type GmsRoleSource,
+} from "@shared/lib/gmsRoles";
 import AppRolesPanel from "./AppRolesPanel";
 
 interface User {
@@ -42,7 +51,14 @@ interface Access {
   // groups/per-user override can legitimately grant more than one role.
   dmsRoles: string[];
   dmsError: string | null;
+  /** The first of `gmsRoles`; kept by the server for older readers. */
   gmsRole: string | null;
+  /** The GMS roles SSO assigns this person (their own grant, else what their groups map to). Empty = SSO assigns none. */
+  gmsRoles?: string[];
+  gmsRoleSource?: GmsRoleSource;
+  /** The roles GMS itself holds right now; null when GMS could not be read (see gmsLocalNote). */
+  gmsLocalRoles?: string[] | null;
+  gmsLocalNote?: string | null;
   officeId: number | null;
 }
 interface Office {
@@ -123,7 +139,10 @@ export default function UserDetailPage() {
   const [dmsDepartmentIds, setDmsDepartmentIds] = useState<Set<string>>(
     new Set(),
   );
-  const [gmsRole, setGmsRole] = useState("");
+  // The ticked GMS roles. `gmsBaseline` is what was ticked when the data loaded (SSO's assignment plus what GMS holds): unticking
+  // any of those is a removal, and asks first.
+  const [gmsRoleSel, setGmsRoleSel] = useState<Set<string>>(new Set());
+  const [gmsBaseline, setGmsBaseline] = useState<string[]>([]);
   const [officeId, setOfficeId] = useState("");
   const [isAdminChecked, setIsAdminChecked] = useState(false);
   const [dmsPermsChecked, setDmsPermsChecked] = useState<Set<string>>(
@@ -158,7 +177,9 @@ export default function UserDetailPage() {
                 : body.liveDms.pendingDepartmentIds,
             ),
           );
-          setGmsRole(body.access.gmsRole ?? "");
+          const gmsStart = initialGmsSelection(body.access);
+          setGmsRoleSel(new Set(gmsStart));
+          setGmsBaseline(gmsStart);
           setOfficeId(body.access.officeId ? String(body.access.officeId) : "");
           setIsAdminChecked(body.isAdmin);
           setDmsPermsChecked(new Set(body.dmsPermissions?.effective ?? []));
@@ -219,7 +240,9 @@ export default function UserDetailPage() {
   if (!data) return <ErrorState error={new Error('The page could not be loaded. Check your connection and try again.')} onRetry={() => window.location.reload()} title="Could not load user" />;
 
   const { user } = data;
-  const officeScoped = data.gmsOfficeScopedRoles.includes(gmsRole);
+  const officeScoped = [...gmsRoleSel].some((r) => data.gmsOfficeScopedRoles.includes(r));
+  const ssoGmsRoles = ssoAssignedGmsRoles(data.access);
+  const gmsLocalRoles = data.access.gmsLocalRoles;
   const departmentsByOrgUnit = data.dmsDepartments.reduce<
     Record<string, DmsDepartment[]>
   >((groups, department) => {
@@ -470,18 +493,18 @@ export default function UserDetailPage() {
                         ? data.liveGms.roles.join(", ")
                         : "(none)"}
                     </strong>
-                    {data.access.gmsRole &&
-                      data.access.gmsRole !== data.liveGms.roles[0] && (
-                        <div
-                          className="sub"
-                          style={{
-                            marginTop: "4px",
-                            color: "var(--warning-text)",
-                          }}
-                        >
-                          SSO will assign at next sign-in: {data.access.gmsRole}
-                        </div>
-                      )}
+                    {pendingInGms(ssoGmsRoles, data.liveGms.roles).length > 0 && (
+                      <div
+                        className="sub"
+                        style={{
+                          marginTop: "4px",
+                          color: "var(--warning-text)",
+                        }}
+                      >
+                        SSO assigns, and GMS does not hold yet:{" "}
+                        {pendingInGms(ssoGmsRoles, data.liveGms.roles).join(", ")}
+                      </div>
+                    )}
                   </td>
                   <td>
                     {data.liveGms.officeId === null
@@ -734,21 +757,56 @@ export default function UserDetailPage() {
             </div>
           </div>
           <div>
-            <label className="admin-label" htmlFor="gms_role">
-              GMS role
+            <label className="admin-label" htmlFor="gms_roles">
+              GMS role(s){" "}
+              <span style={{ textTransform: "none", fontWeight: 400 }}>
+                (a person can hold several; none ticked = no GMS access)
+              </span>
             </label>
-            <select
-              id="gms_role"
-              value={gmsRole}
-              onChange={(e) => setGmsRole(e.target.value)}
+            <div
+              id="gms_roles"
+              className="admin-checks"
+              style={{ flexWrap: "wrap" }}
             >
-              <option value="">— No access —</option>
               {data.gmsRoles.map((r) => (
-                <option key={r} value={r}>
+                <label key={r}>
+                  <input
+                    type="checkbox"
+                    checked={gmsRoleSel.has(r)}
+                    onChange={(e) => {
+                      const next = new Set(gmsRoleSel);
+                      if (e.target.checked) next.add(r);
+                      else next.delete(r);
+                      setGmsRoleSel(next);
+                    }}
+                  />
                   {r}
-                </option>
+                </label>
               ))}
-            </select>
+            </div>
+            <p className="admin-hint" style={{ margin: "6px 0 0" }}>
+              {gmsLocalRoles === null || gmsLocalRoles === undefined ? (
+                <span style={{ color: "var(--warning-text)" }}>
+                  {data.access.gmsLocalNote ?? "What GMS currently holds is unknown."}
+                </span>
+              ) : gmsLocalRoles.length > 0 ? (
+                <>
+                  GMS currently has: <strong>{gmsLocalRoles.join(", ")}</strong>.{" "}
+                </>
+              ) : (
+                <>GMS currently has no roles for this person. </>
+              )}
+              {data.access.gmsLocalNote && gmsLocalRoles ? `${data.access.gmsLocalNote} ` : ""}
+              {sourceNote(data.access.gmsRoleSource, ssoGmsRoles)}
+              {ssoGmsRoles.length > 0 && (
+                <>
+                  {" "}
+                  SSO assigns: <strong>{ssoGmsRoles.join(", ")}</strong>.
+                </>
+              )}{" "}
+              Ticked now: everything SSO assigns plus everything GMS holds, so saving cannot drop a role the person already has.
+              Unticking a role removes it in GMS.
+            </p>
           </div>
           {officeScoped && (
             <div>
@@ -803,7 +861,7 @@ export default function UserDetailPage() {
             </label>
             {!data.canChangeAdminGroup && (
               <p className="admin-hint" style={{ margin: "0 0 8px" }}>
-                Who is an IdP administrator is decided by the platform administrator only.
+                You cannot change who is an IdP administrator.
               </p>
             )}
           </div>
@@ -818,15 +876,28 @@ export default function UserDetailPage() {
                 ? "DMS could not be read, so this form is not showing the user's real DMS access. Reload once DMS is reachable."
                 : undefined
             }
-            onClick={() =>
-              post(`/api/v1/admin/users/${id}/access`, {
+            onClick={async () => {
+              // Taking a GMS role away is not undone by unticking it again later: it ends the person's GMS sessions and removes the
+              // role from GMS's own table. Say so in plain words and let the administrator back out.
+              const removed = removedGmsRoles(gmsBaseline, gmsRoleSel);
+              if (removed.length > 0) {
+                const remaining = [...gmsRoleSel];
+                const ok = await confirm({
+                  title: "Remove GMS access?",
+                  message: removalWarning(removed, remaining),
+                  confirmLabel: "Remove and save",
+                  danger: true,
+                });
+                if (!ok) return;
+              }
+              await post(`/api/v1/admin/users/${id}/access`, {
                 dms_role: [...dmsRoles],
                 dms_department_ids: [...dmsDepartmentIds],
-                gms_role: gmsRole,
+                gms_roles: [...gmsRoleSel],
                 office_id: officeId || null,
                 is_admin: isAdminChecked,
-              })
-            }
+              });
+            }}
           >
             Save access
           </button>
@@ -838,8 +909,8 @@ export default function UserDetailPage() {
               ? data.access.dmsRoles.join(", ")
               : "no access"}
           </strong>{" "}
-          · GMS — <strong>{data.access.gmsRole || "no access"}</strong>
-          {data.access.gmsRole && data.access.officeId
+          · GMS — <strong>{ssoGmsRoles.length > 0 ? ssoGmsRoles.join(", ") : "no access"}</strong>
+          {ssoGmsRoles.length > 0 && data.access.officeId
             ? ` @ office #${data.access.officeId}`
             : ""}
         </p>

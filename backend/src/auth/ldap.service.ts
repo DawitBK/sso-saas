@@ -98,16 +98,20 @@ export async function authenticateAD(username: string, password: string): Promis
   }
 }
 
+export interface AdAccountSnapshot {
+  enabled: boolean;
+  groups: string[];
+}
+
 /**
- * Look up a user's CURRENT AD group membership by email, using only the
- * service account — no user password involved. For the periodic AD-group
- * re-sync sweep (ad-resync.worker.ts, platform audit finding 4.7), which has
- * no password to check and only needs a fresh memberOf snapshot for someone
- * who already has a live session. Returns null if the user can't be found
- * (e.g. removed from AD entirely) so the caller can decide how to treat that
- * distinctly from "still a member of nothing."
+ * Look up a user's CURRENT AD account state and group membership by email, using
+ * only the service account — no user password involved. For the periodic AD-group
+ * re-sync sweep (ad-resync.worker.ts, platform audit finding 4.7), which has no
+ * password to check and needs to know both whether the AD account is still enabled
+ * and its current memberOf snapshot for someone who already holds a live session.
+ * Returns null if the user is no longer in AD (deleted/moved out of searchBase).
  */
-export async function lookupAdGroupsByEmail(email: string): Promise<string[] | null> {
+export async function lookupAdAccountStatusByEmail(email: string): Promise<AdAccountSnapshot | null> {
   const { url, bindDN, bindPassword, searchBase, timeoutMs } = IDP_CONFIG.ldap;
   if (!url) return null;
 
@@ -118,15 +122,26 @@ export async function lookupAdGroupsByEmail(email: string): Promise<string[] | n
     const { searchEntries } = await client.search(searchBase, {
       scope: 'sub',
       filter: `(&(objectClass=user)(|(mail=${esc(email)})(userPrincipalName=${esc(email)})))`,
-      attributes: ['memberOf'],
+      attributes: ['memberOf', 'userAccountControl'],
     });
     const entry = searchEntries[0];
     if (!entry) return null;
 
+    const uacRaw = entry.userAccountControl;
+    const uac = uacRaw == null ? NaN : Number.parseInt(String(uacRaw), 10);
+    // AD userAccountControl bit 0x2 (ACCOUNTDISABLE) marks a disabled AD account.
+    // If userAccountControl is absent (non-AD LDAP), assume enabled.
+    const enabled = Number.isFinite(uac) ? (uac & 0x2) === 0 : true;
     const asArray = (v: unknown): string[] =>
       Array.isArray(v) ? v.map(String) : v == null ? [] : [String(v)];
-    return asArray(entry.memberOf);
+    return { enabled, groups: asArray(entry.memberOf) };
   } finally {
     await client.unbind().catch(() => undefined);
   }
+}
+
+/** Group DNs only, or null if not found in AD. Delegates to lookupAdAccountStatusByEmail. */
+export async function lookupAdGroupsByEmail(email: string): Promise<string[] | null> {
+  const snapshot = await lookupAdAccountStatusByEmail(email);
+  return snapshot ? snapshot.groups : null;
 }

@@ -122,12 +122,15 @@ test.describe('SSO admin console', () => {
     // 2026-10-04 (platform admin autonomy): keys sit ABOVE the IdP administrator group. The earlier specs here
     // rotated and withdrew keys as an ordinary administrator; that is exactly what is no longer possible.
     await page.goto('/admin/keys');
-    await expect(page.getByText(/visible and managed by the platform administrator only/i)).toBeVisible();
+    // An ordinary administrator who types the address is told what any refused page tells them, and nothing about who the page is for.
+    await expect(page.getByText('You do not have access to this page.')).toBeVisible();
+    await expect(page.getByText(/platform[ -]?admin/i)).toHaveCount(0);
     await expect(page.getByRole('button', { name: /rotate signing key/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /^keys$/i })).toHaveCount(0);
     // and the API agrees, so it is not merely hidden in the page
     const res = await page.request.post('/api/v1/admin/keys/generate', { data: {} });
     expect(res.status(), 'key generation must be refused to an ordinary administrator').toBeGreaterThanOrEqual(400);
+    expect(await res.text()).not.toMatch(/platform[ -]?admin/i);
   });
 
 });

@@ -135,7 +135,8 @@ function toDetails(row: Row, usage: ClientUsage, entitledUsers: number | null): 
     secretRotatedAt: row.secret_rotated_at ? new Date(row.secret_rotated_at).toISOString() : null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
-    updatedBy: row.updated_by === 'platform' ? 'Platform administrator' : row.updated_by,
+    // As stored ('platform' for the platform administrator's own changes): the route turns it into what the viewer may be shown (actorForViewer).
+    updatedBy: row.updated_by,
     pattern: facts.pattern,
     rolesScope: facts.rolesScope,
     critical: facts.critical,

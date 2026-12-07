@@ -17,6 +17,8 @@ interface AuditEntry {
   sequence_number: string;
   created_at: string;
   actor_email: string;
+  /** How the server says the actor reads to this viewer: print this, never a stored name. */
+  actor_label: string;
   action: string;
   target: string;
   detail: Record<string, unknown> | null;
@@ -117,9 +119,9 @@ function AuditPageInner() {
   async function verifyChain() {
     setVerifying(true);
     try {
-      const out = await adminFetch<{ chain: ChainVerification; viewerIsPlatformAdmin: boolean; minReasonLength: number; csrf: string }>('/api/v1/admin/audit/verify');
+      const out = await adminFetch<{ chain: ChainVerification; canAcknowledge: boolean; minReasonLength: number; csrf: string }>('/api/v1/admin/audit/verify');
       setChain(out.chain);
-      setCanAcknowledge(out.viewerIsPlatformAdmin);
+      setCanAcknowledge(out.canAcknowledge);
       setMinReason(out.minReasonLength);
       setCsrf(out.csrf);
     } catch (err) {
@@ -189,13 +191,13 @@ function AuditPageInner() {
           }}
         >
           <strong>{chain.valid ? 'Chain intact' : 'CHAIN BROKEN'}</strong> — {chain.message}
-          <p className="admin-hint" style={{ color: 'inherit', opacity: 0.85 }}>
+          {chain.checked > 0 && <p className="admin-hint" style={{ color: 'inherit', opacity: 0.85 }}>
             {chain.checked} {chain.checked === 1 ? 'entry' : 'entries'} recomputed
             {chain.fromSequence && chain.toSequence ? ` (sequence ${chain.fromSequence}–${chain.toSequence})` : ''}
             {chain.legacyCount > 0 ? ` · ${chain.legacyCount} pre-date the hash chain and cannot be verified` : ''}
             {chain.openBreaks > 0 ? ` · ${chain.openBreaks} unexplained` : ''}
             {chain.acknowledgedBreaks > 0 ? ` · ${chain.acknowledgedBreaks} acknowledged` : ''}
-          </p>
+          </p>}
         </div>
       )}
 
@@ -203,8 +205,7 @@ function AuditPageInner() {
         <div className="admin-card" style={{ marginBottom: '18px' }}>
           <h2 className="admin-section-title" style={{ marginTop: 0 }}>Problems found in the chain</h2>
           <p className="admin-hint">
-            Each one is a place where the log no longer matches its own fingerprints. An old, explained one can be acknowledged by the platform
-            administrator; it stays listed, and the acknowledgement becomes an entry in this log. A row changed again after that counts as a new problem.
+            Each one is a place where the log no longer matches its own fingerprints. An old, explained one can be acknowledged; it stays listed, and the acknowledgement becomes an entry in this log. A row changed again after that counts as a new problem.
             {chain.truncated ? ' More problems exist than are listed here.' : ''}
           </p>
           <table className="admin-table" data-testid="chain-breaks">
@@ -223,7 +224,7 @@ function AuditPageInner() {
                     {b.acknowledged ? (
                       <>
                         <span className="admin-badge on">Acknowledged</span>
-                        <div className="sub">{b.acknowledged.by === 'platform' ? 'Platform administrator' : b.acknowledged.by}, {formatDateTime(b.acknowledged.at)}</div>
+                        <div className="sub">{b.acknowledged.by}, {formatDateTime(b.acknowledged.at)}</div>
                         <div className="sub">{b.acknowledged.reason}</div>
                       </>
                     ) : (
@@ -293,7 +294,7 @@ function AuditPageInner() {
           </label>
           <label className="ui-field" style={{ flex: '1 1 180px' }}>
             <span className="sub">Done by</span>
-            <input className="ui-input" placeholder="Email, or “platform”" value={draft.actor} onChange={(e) => setDraft({ ...draft, actor: e.target.value })} />
+            <input className="ui-input" placeholder="Email address" value={draft.actor} onChange={(e) => setDraft({ ...draft, actor: e.target.value })} />
           </label>
           <label className="ui-field">
             <span className="sub">From</span>
@@ -338,13 +339,13 @@ function AuditPageInner() {
                         <tr aria-expanded={hasDetail ? expanded : undefined}>
                           <td>
                             {hasDetail ? (
-                              <button type="button" className="ui-btn ui-btn-ghost ui-btn-icon ui-btn-sm" aria-expanded={expanded} aria-label={`${expanded ? 'Hide' : 'Show'} details of entry ${entry.sequence_number}`} onClick={() => toggle(entry.id)}>
+                              <button type="button" className="ui-btn ui-btn-ghost ui-btn-icon ui-btn-sm" aria-expanded={expanded} aria-label={`${expanded ? 'Hide' : 'Show'} details of ${entry.sequence_number ? `entry ${entry.sequence_number}` : 'this entry'}`} onClick={() => toggle(entry.id)}>
                                 {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
                               </button>
                             ) : null}
                           </td>
                           <td style={{ color: 'var(--muted)', fontSize: 12, whiteSpace: 'nowrap' }}>{formatDateTime(entry.created_at)}</td>
-                          <td>{entry.actor_email === 'platform' ? <span className="ui-chip lock">Platform administrator</span> : entry.actor_email}</td>
+                          <td>{entry.actor_label}</td>
                           <td>
                             {auditActionLabel(entry.action)}
                             <div><code className="admin-code" style={{ fontSize: 11 }}>{entry.action}</code></div>

@@ -210,7 +210,7 @@ describe('the real licences router', () => {
   it('an administrator who is not the platform administrator gets the route\'s own refusal, unchanged', async () => {
     const r = await call('PUT', '/api/v1/admin/licenses/gms', { body: gms, session: 'sessAdmin' });
     expect(r.status).toBe(403);
-    expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(r.json.error.code).toBe('ERR-FORBIDDEN');
   });
 
   it('reading is not gated', async () => {
@@ -242,7 +242,7 @@ describe('the real settings router', () => {
     // and a platform-owned one by a non-owner is the route's own refusal
     const refused = await call('PUT', '/api/v1/admin/settings/lockout.threshold', { body: { value: 6 }, session: 'sessAdmin' });
     expect(refused.status).toBe(403);
-    expect(refused.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(refused.json.error.code).toBe('ERR-FORBIDDEN');
   });
 
   it('resetting a platform-owned setting is gated the same way', async () => {

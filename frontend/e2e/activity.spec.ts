@@ -36,7 +36,7 @@ test.describe('Activity pages', () => {
   test('Audit: a row with detail expands to show it', async ({ page }) => {
     await page.request.get('/api/v1/admin/audit/export');
     await page.goto('/admin/audit?action=audit.');
-    const toggle = page.getByRole('button', { name: /Show details of entry/ }).first();
+    const toggle = page.getByRole('button', { name: /Show details of (this entry|entry \d+)/ }).first();
     await expect(toggle).toBeVisible();
     await toggle.click();
     await expect(page.locator('pre.admin-code').first()).toContainText('rows');

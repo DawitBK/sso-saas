@@ -35,7 +35,7 @@ test.describe('Settings', () => {
       await expect(page.getByRole('heading', { name: group, level: 2 })).toBeVisible();
     }
     await page.getByRole('button', { name: 'Passwords', exact: true }).click();
-    await expect(page.getByText('Platform administrator only').first()).toBeVisible();
+    await expect(page.getByText('Read-only').first()).toBeVisible();
     const minLength = page.getByLabel('Minimum length');
     await expect(minLength).toBeDisabled();
     // The platform-only rows offer no Save (the group also holds one setting an ordinary administrator may change, which does).
@@ -49,7 +49,7 @@ test.describe('Settings', () => {
     const csrf = await adminCsrf(page);
     const res = await page.request.put('/api/v1/admin/settings/password.minLength', { data: { value: 12, csrf } });
     expect(res.status()).toBe(403);
-    expect((await res.json()).error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect((await res.json()).error.code).toBe('ERR-FORBIDDEN');
   });
 
   test('a sign-in notice saved here appears on the sign-in page for everyone, and Reset removes it', async ({ page, browser }) => {

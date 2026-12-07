@@ -10,16 +10,16 @@ import { formatDate, plural, type LicenseStatus } from '@shared/lib/license';
  * Nothing at all while the licence is active or when none is configured (owner decision 2026-10-19), and
  * nothing when the status cannot be read (a licence screen must never become the reason the console looks broken).
  */
-export function LicenseBanner({ isPlatformAdmin }: { isPlatformAdmin: boolean }) {
+export function LicenseBanner({ fullAccess }: { fullAccess: boolean }) {
   const { data } = useQuery({
     queryKey: ['license-status'],
     queryFn: () => adminFetch<LicenseStatus>('/api/v1/licenses/status'),
-    enabled: isPlatformAdmin,
+    enabled: fullAccess,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,
     retry: false,
   });
-  if (!isPlatformAdmin || !data) return null;
+  if (!fullAccess || !data) return null;
 
   const manage = <Link href="/admin/licenses" className="admin-link">Licences →</Link>;
 

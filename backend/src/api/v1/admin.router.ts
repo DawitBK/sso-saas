@@ -12,7 +12,7 @@
  * - Audit log
  */
 
-import { PA_EMAILS_SQL, PA_IDS_SQL, guardPlatformAdminUserParam, isPlatformAdminSession } from "../../auth/platform-admin.js";
+import { ANONYMOUS_ACTOR, AUDIT_DETAIL_NAMES_NO_PA_SQL, PA_EMAILS_SQL, PA_IDS_SQL, actorForViewer, groupLookupDnFor, guardPlatformAdminUserParam, isPlatformAdminSession } from "../../auth/platform-admin.js";
 import { reportNonOwnerPrivilegeAttempt } from "../../ops/privilegeWatch.js";
 import { authoriseOwnerOperation } from "../../owner/middleware.js";
 import {
@@ -69,6 +69,8 @@ import {
   listAudit,
   countAudit,
   distinctAuditActions,
+  presentAuditRows,
+  presentChainVerification,
   writeAudit,
   MIN_ACK_REASON_LENGTH,
 } from "../../admin/audit.js";
@@ -152,6 +154,11 @@ async function rollbackFailedUserCreate(
     await client.query("DELETE FROM idp_gms_user_office WHERE email = $1", [
       email.toLowerCase(),
     ]);
+    // The person's explicit GMS grant is keyed by address, not by account: a failed create must not leave one behind for that address.
+    await client.query(
+      "DELETE FROM idp_client_user_roles WHERE email = $1 AND client_id = 'gms'",
+      [email.toLowerCase()],
+    );
     await client.query("DELETE FROM idp_users WHERE id = $1", [userId]);
     await client.query("COMMIT");
   } catch {
@@ -175,6 +182,54 @@ export function respondDmsFailure(res: Response, err: unknown): boolean {
   const status = [404, 409, 422].includes(err.status) ? err.status : err.status === 503 ? 503 : 502;
   sendError(res, status, err.code || "ERR-DMS", err.message);
   return true;
+}
+
+/**
+ * The same for a failed GMS internal-API call (a GMS role write that was refused or could not be made): GMS's validation answer (409/422:
+ * an unknown role, or an office-scoped role with no office) keeps its status and message, an unreachable or slow GMS is 503, anything else
+ * 502. applyAccess has already put SSO back when it throws this, so the message says nothing was changed.
+ */
+export function respondGmsFailure(res: Response, err: unknown): boolean {
+  if (!(err instanceof GmsInternalApiError)) return false;
+  const status = [409, 422].includes(err.status) ? err.status : err.status === 503 ? 503 : 502;
+  sendError(res, status, err.code || "ERR-GMS", err.message);
+  return true;
+}
+
+/** DMS or GMS failure answered with its own code; false when `err` is neither, so the caller can hand it on. */
+export function respondAccessFailure(res: Response, err: unknown): boolean {
+  return respondDmsFailure(res, err) || respondGmsFailure(res, err);
+}
+
+/**
+ * The GMS roles in a create/save request: `gms_roles` (an array, preferred) or the legacy single `gms_role` string. Every role must be one
+ * the catalog knows (an unknown name used to be dropped silently, which read as "no GMS access"); a role that needs an office needs one.
+ * `present` is whether the caller sent either field at all (the access save refuses a request that sent neither).
+ */
+export function parseGmsRolesInput(
+  body: Record<string, unknown>,
+  catalog: { gmsRoles: string[]; gmsOfficeScopedRoles: string[] },
+  officeId: number | null,
+  officeMessage: (role: string) => string,
+):
+  | { ok: true; present: boolean; roles: string[] }
+  | { ok: false; code: string; message: string; field: string } {
+  const present = body.gms_roles !== undefined || body.gms_role !== undefined;
+  const raw: unknown[] = Array.isArray(body.gms_roles)
+    ? body.gms_roles
+    : body.gms_roles !== undefined && body.gms_roles !== null
+      ? [body.gms_roles]
+      : [].concat((body.gms_role ?? []) as never);
+  const roles = Array.from(new Set(raw.map((r) => String(r).trim()).filter((r) => r !== "")));
+  const unknown = roles.filter((r) => !catalog.gmsRoles.includes(r));
+  if (unknown.length > 0) {
+    return { ok: false, code: "ERR-VALIDATION-FAILED", field: "gms_roles", message: `Unknown GMS role: ${unknown.join(", ")}.` };
+  }
+  const needsOffice = roles.find((r) => catalog.gmsOfficeScopedRoles.includes(r));
+  if (needsOffice && !officeId) {
+    return { ok: false, code: "ERR-OFFICE-REQUIRED", field: "office_id", message: officeMessage(needsOffice) };
+  }
+  return { ok: true, present, roles };
 }
 
 // requireAdmin (session lookup, admin-group check, logout-CSRF cookie) now
@@ -234,6 +289,7 @@ export function adminApiRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const session = (req as any).adminSession as PortalSession;
+        const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
 
         const [
           { rows: userCountRows },
@@ -243,7 +299,8 @@ export function adminApiRouter(): Router {
           clientUserLists,
         ] = await Promise.all([
           pool.query<{ count: string; ad: string }>(
-            "SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE source = 'ad') AS ad FROM idp_users WHERE NOT is_platform_admin",
+            "SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE source = 'ad') AS ad FROM idp_users WHERE ($1::boolean OR NOT is_platform_admin)",
+            [viewerIsPlatformAdmin],
           ),
           allGroupDns(rid(res)),
           pool.query<{
@@ -255,13 +312,15 @@ export function adminApiRouter(): Router {
             `SELECT
              (SELECT COUNT(*) FROM oidc_artifacts WHERE kind = 'Session' AND payload->>'accountId' IS NOT NULL AND payload->>'accountId' NOT IN ${PA_IDS_SQL} AND (expires_at IS NULL OR expires_at > NOW())) AS sso,
              (SELECT COUNT(*) FROM idp_web_sessions WHERE kind = 'portal' AND coalesce(payload->>'accountId', '') NOT IN ${PA_IDS_SQL} AND expires_at > NOW()) AS portal,
-             (SELECT COUNT(*) FROM idp_login_events WHERE success = FALSE AND created_at > NOW() - INTERVAL '24 hours') AS fails,
-             (SELECT COUNT(*) FROM idp_admin_audit WHERE created_at > NOW() - INTERVAL '7 days' AND lower(actor_email) NOT IN ${PA_EMAILS_SQL}) AS audits`,
+             (SELECT COUNT(*) FROM idp_login_events e LEFT JOIN idp_users u ON lower(u.email) = e.email WHERE e.success = FALSE AND (u.id IS NULL OR NOT u.is_platform_admin) AND e.created_at > NOW() - INTERVAL '24 hours') AS fails,
+             (SELECT COUNT(*) FROM idp_admin_audit WHERE created_at > NOW() - INTERVAL '7 days' AND ($1::boolean OR (lower(actor_email) NOT IN ${PA_EMAILS_SQL} AND ${AUDIT_DETAIL_NAMES_NO_PA_SQL} AND lower(actor_email) <> '${ANONYMOUS_ACTOR}'))) AS audits`,
+            [viewerIsPlatformAdmin],
           ),
           pool.query<{ email: string; failures: string }>(
-            `SELECT email, COUNT(*) AS failures FROM idp_login_events
-           WHERE success = FALSE AND created_at > NOW() - INTERVAL '15 minutes'
-           GROUP BY email HAVING COUNT(*) >= 5 ORDER BY failures DESC LIMIT 5`,
+            `SELECT e.email, COUNT(*) AS failures FROM idp_login_events e
+           LEFT JOIN idp_users u ON lower(u.email) = e.email
+           WHERE e.success = FALSE AND (u.id IS NULL OR NOT u.is_platform_admin) AND e.created_at > NOW() - INTERVAL '15 minutes'
+           GROUP BY e.email HAVING COUNT(*) >= 5 ORDER BY failures DESC LIMIT 5`,
           ),
           // Entitlement-based, same rule the portal launcher itself uses
           // (portal/catalog.ts's entitled()) — NOT oidc_artifacts Grant rows,
@@ -318,7 +377,7 @@ export function adminApiRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const session = (req as any).adminSession as PortalSession;
-        const resolved = await resolveUserListQuery(req.query as Record<string, unknown>, rid(res));
+        const resolved = await resolveUserListQuery(req.query as Record<string, unknown>, rid(res), await isPlatformAdminSession(session));
         if (!resolved.ok) {
           sendError(res, resolved.status, resolved.code, resolved.message);
           return;
@@ -373,6 +432,7 @@ export function adminApiRouter(): Router {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const session = (req as any).adminSession as PortalSession;
+        const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
 
         const { rows: userRows } = await pool.query(
           `SELECT id, email, email_verified, given_name, family_name, is_active, source,
@@ -405,9 +465,9 @@ export function adminApiRouter(): Router {
           ),
           pool.query(
             `SELECT actor_email, action, detail, created_at FROM idp_admin_audit
-           WHERE target = $1 OR detail->>'userId' = $2
+           WHERE (target = $1 OR detail->>'userId' = $2) AND ($3::boolean OR (lower(actor_email) <> '${ANONYMOUS_ACTOR}' AND ${AUDIT_DETAIL_NAMES_NO_PA_SQL}))
            ORDER BY id DESC LIMIT 20`,
-            [user.email, user.id],
+            [user.email, user.id, viewerIsPlatformAdmin],
           ),
           allGroupDns(rid(res)),
           getAccess(personalDn, user.email, rid(res)),
@@ -478,7 +538,17 @@ export function adminApiRouter(): Router {
           isSelf: user.id === session.accountId,
           liveDms,
           liveGms,
-          access,
+          // `gmsRoles` / `gmsRoleSource` (what SSO assigns) come from getAccess; `gmsLocalRoles` is what GMS itself holds right now (null when
+          // GMS could not be read, with the reason in `gmsLocalNote`). `gmsRole` stays for older readers.
+          access: {
+            ...access,
+            gmsLocalRoles: liveGms.error ? null : liveGms.exists ? liveGms.roles : [],
+            gmsLocalNote: liveGms.error
+              ? `GMS could not be read, so what it currently holds is unknown: ${liveGms.error}`
+              : !liveGms.exists
+                ? "This person has no GMS account yet; the first sign-in creates it with the roles saved here."
+                : null,
+          },
           offices: officesResult.offices,
           officesError: officesResult.error,
           dmsDepartments: dmsDepartmentsResult.departments,
@@ -492,7 +562,10 @@ export function adminApiRouter(): Router {
           gmsRoles: catalog.gmsRoles,
           gmsOfficeScopedRoles: catalog.gmsOfficeScopedRoles,
           dmsConnected: Boolean(IDP_CONFIG.dmsInternalApiKey),
-          history,
+          history: history.map((h) => ({
+            ...h,
+            actor_email: actorForViewer(h.actor_email, viewerIsPlatformAdmin) ?? h.actor_email,
+          })),
           recentLogins,
           // A lock only means something while lockout is switched on (platform setting) and its time has not passed.
           isLocked: getBool("lockout.enabled") && Boolean(user.locked_until) && new Date(user.locked_until).getTime() > Date.now(),
@@ -537,23 +610,25 @@ export function adminApiRouter(): Router {
           .concat(req.body.dms_role ?? [])
           .map((r) => String(r))
           .filter((r) => catalog.dmsRoles.includes(r));
-        const gmsRole = catalog.gmsRoles.includes(
-          String(req.body.gms_role ?? ""),
-        )
-          ? String(req.body.gms_role)
-          : "";
         const parsedOffice = parseOfficeId(req.body.office_id);
         if (parsedOffice === "bad") {
           sendError(res, 400, "ERR-VALIDATION-FAILED", "Choose an office from the list.", [{ field: "office_id", message: "Choose an office from the list." }]);
           return;
         }
         const officeId = parsedOffice;
+        // `gms_roles` (several allowed) or the legacy single `gms_role`.
+        const parsedGms = parseGmsRolesInput(req.body, catalog, officeId, (role) => `GMS role "${role}" requires an office — pick one.`);
+        if (!parsedGms.ok) {
+          sendError(res, 400, parsedGms.code, parsedGms.message, [{ field: parsedGms.field, message: parsedGms.message }]);
+          return;
+        }
+        const gmsRoles = parsedGms.roles;
         // Who is an IdP administrator is the platform administrator's call alone. Checked before anything is created.
         const grantsIdpAdmin = req.body.is_admin === true || req.body.is_admin === "on" || req.body.is_admin === "true";
         if (grantsIdpAdmin && !(await isPlatformAdminSession(session))) {
           reportNonOwnerPrivilegeAttempt({ userId: session.accountId, email: session.email, ip: req.ip }, "console.admin_group");
 
-          sendError(res, 403, "ERR-PLATFORM-ADMIN-ONLY", "Only the platform administrator can make someone an IdP administrator.");
+          sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
           return;
         }
         // The owner's authorisation for this one change (owner/registry.ts, idp_admin.change; target = the address being made an administrator).
@@ -580,15 +655,6 @@ export function adminApiRouter(): Router {
         const passwordProblem = newPasswordProblem(password, email);
         if (passwordProblem) {
           sendError(res, 400, "ERR-VALIDATION-FAILED", passwordProblem);
-          return;
-        }
-        if (catalog.gmsOfficeScopedRoles.includes(gmsRole) && !officeId) {
-          sendError(
-            res,
-            400,
-            "ERR-OFFICE-REQUIRED",
-            `GMS role "${gmsRole}" requires an office — pick one.`,
-          );
           return;
         }
         if (dmsDepartmentIds.length > 0 && dmsRoles.length === 0) {
@@ -633,13 +699,13 @@ export function adminApiRouter(): Router {
         }
 
         try {
-          if (dmsRoles.length > 0 || gmsRole) {
+          if (dmsRoles.length > 0 || gmsRoles.length > 0) {
             await applyAccess(
               userId,
               email,
               personalGroupDn(userId),
               dmsRoles,
-              gmsRole,
+              gmsRoles,
               officeId,
               session.email,
               req,
@@ -660,7 +726,8 @@ export function adminApiRouter(): Router {
           await writeAudit(req, session.email, "user.create", email, {
             userId,
             dmsRoles,
-            gmsRole,
+            gmsRole: gmsRoles[0] ?? "",
+            gmsRoles,
             officeId,
             idpAdmin: grantsIdpAdmin,
           });
@@ -675,7 +742,7 @@ export function adminApiRouter(): Router {
         }
         sendOk(res, { id: userId });
       } catch (err) {
-        if (!respondDmsFailure(res, err)) next(err);
+        if (!respondAccessFailure(res, err)) next(err);
       }
     },
   );
@@ -719,8 +786,9 @@ export function adminApiRouter(): Router {
         // An ABSENT field must not read as "no roles": applyAccess would replace the user's DMS mapping with an empty one
         // and clear their GMS role (the same wipe the legacy form had). The page always sends both; anything else is a bug
         // or a stale client, so refuse instead of guessing.
-        if (req.body.dms_role === undefined || req.body.gms_role === undefined) {
-          sendError(res, 422, "ERR-ACCESS-INCOMPLETE", "dms_role and gms_role must both be sent (use [] and \"\" to remove access).");
+        // `gms_roles` (an array, preferred) or the older single `gms_role` counts as "the GMS side was sent".
+        if (req.body.dms_role === undefined || (req.body.gms_roles === undefined && req.body.gms_role === undefined)) {
+          sendError(res, 422, "ERR-ACCESS-INCOMPLETE", "dms_role and gms_roles (or the older gms_role) must both be sent (use [] to remove access).");
           return;
         }
         const catalog = await roleCatalog();
@@ -728,11 +796,6 @@ export function adminApiRouter(): Router {
           .concat(req.body.dms_role ?? [])
           .map((r) => String(r))
           .filter((r) => catalog.dmsRoles.includes(r));
-        const gmsRole = catalog.gmsRoles.includes(
-          String(req.body.gms_role ?? ""),
-        )
-          ? String(req.body.gms_role)
-          : "";
         const parsedOffice = parseOfficeId(req.body.office_id);
         if (parsedOffice === "bad") {
           sendError(res, 400, "ERR-VALIDATION-FAILED", "Choose an office from the list.", [{ field: "office_id", message: "Choose an office from the list." }]);
@@ -748,15 +811,12 @@ export function adminApiRouter(): Router {
           ),
         );
 
-        if (catalog.gmsOfficeScopedRoles.includes(gmsRole) && !officeId) {
-          sendError(
-            res,
-            400,
-            "ERR-OFFICE-REQUIRED",
-            `GMS role "${gmsRole}" requires an office to be selected.`,
-          );
+        const parsedGms = parseGmsRolesInput(req.body, catalog, officeId, (role) => `GMS role "${role}" requires an office to be selected.`);
+        if (!parsedGms.ok) {
+          sendError(res, 400, parsedGms.code, parsedGms.message, [{ field: parsedGms.field, message: parsedGms.message }]);
           return;
         }
+        const gmsRoles = parsedGms.roles;
 
         if (dmsDepartmentIds.length > 0 && dmsRoles.length === 0) {
           sendError(
@@ -781,7 +841,7 @@ export function adminApiRouter(): Router {
           if (wantsAdminEarly !== adminNow.length > 0 && !(await isPlatformAdminSession(session))) {
             reportNonOwnerPrivilegeAttempt({ userId: session.accountId, email: session.email, ip: req.ip }, "console.admin_group");
 
-            sendError(res, 403, "ERR-PLATFORM-ADMIN-ONLY", "Only the platform administrator can change who is an IdP administrator.");
+            sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
             return;
           }
           // Making someone an IdP administrator, or ending it, needs the owner's authorisation (owner/registry.ts, idp_admin.change; target = the person).
@@ -814,7 +874,7 @@ export function adminApiRouter(): Router {
             rows[0].email,
             personalGroupDn(userId),
             dmsRoles,
-            gmsRole,
+            gmsRoles,
             officeId,
             session.email,
             req,
@@ -834,7 +894,8 @@ export function adminApiRouter(): Router {
         await writeAudit(req, session.email, "user.access", rows[0].email, {
           userId,
           dmsRoles,
-          gmsRole,
+          gmsRole: gmsRoles[0] ?? "",
+          gmsRoles,
           officeId,
         });
 
@@ -867,7 +928,7 @@ export function adminApiRouter(): Router {
 
         sendOk(res, { ok: true });
       } catch (err) {
-        if (!respondDmsFailure(res, err)) next(err);
+        if (!respondAccessFailure(res, err)) next(err);
       }
     },
   );
@@ -1181,7 +1242,7 @@ export function adminApiRouter(): Router {
             if (!(await isPlatformAdminSession(session))) {
               reportNonOwnerPrivilegeAttempt({ userId: session.accountId, email: session.email, ip: req.ip }, "console.admin_group");
 
-              sendError(res, 403, "ERR-PLATFORM-ADMIN-ONLY", "Only the platform administrator can change who is an IdP administrator.");
+              sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
               return;
             }
             if (!(await authoriseOwnerOperation(req, res, "idp_admin.change", userId))) return;
@@ -1255,7 +1316,7 @@ export function adminApiRouter(): Router {
         if (groupDn === IDP_CONFIG.adminGroup && !(await isPlatformAdminSession(session))) {
           reportNonOwnerPrivilegeAttempt({ userId: session.accountId, email: session.email, ip: req.ip }, "console.admin_group");
 
-          sendError(res, 403, "ERR-PLATFORM-ADMIN-ONLY", "Only the platform administrator can change who is an IdP administrator.");
+          sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
           return;
         }
         if (groupDn === IDP_CONFIG.adminGroup && !(await authoriseOwnerOperation(req, res, "idp_admin.change", userId))) return;
@@ -1323,7 +1384,7 @@ export function adminApiRouter(): Router {
 
         // P2-2 / P2-9 item 6: shared with admin/access.ts.
         sendOk(res, {
-          groups: (await withMemberCounts(pageDns)).map((g) => ({ ...g, apps: appsByGroup.get(g.dn) ?? [] })),
+          groups: (await withMemberCounts(pageDns, await isPlatformAdminSession((req as any).adminSession))).map((g) => ({ ...g, apps: appsByGroup.get(g.dn) ?? [] })),
           filters: { q },
           pagination: {
             page,
@@ -1353,18 +1414,21 @@ export function adminApiRouter(): Router {
           sendError(res, 400, "ERR-MISSING-DN", "dn query param is required");
           return;
         }
+        const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
+        // The platform administrator's own group is described to everyone else as a group nobody holds.
+        const lookupDn = await groupLookupDnFor(dn, viewerIsPlatformAdmin);
 
         const [{ rows: members }, { rows: entRows }, accessState, catalog] =
           await Promise.all([
             pool.query<{ id: string; email: string }>(
-              "SELECT u.id, u.email FROM idp_user_groups g JOIN idp_users u ON u.id = g.user_id WHERE g.group_dn = $1 AND NOT u.is_platform_admin ORDER BY u.email",
-              [dn],
+              "SELECT u.id, u.email FROM idp_user_groups g JOIN idp_users u ON u.id = g.user_id WHERE g.group_dn = $1 AND ($2::boolean OR NOT u.is_platform_admin) ORDER BY u.email",
+              [lookupDn, viewerIsPlatformAdmin],
             ),
             pool.query<{ relying_party: string }>(
               "SELECT relying_party FROM idp_app_entitlements WHERE group_dn = $1",
-              [dn],
+              [lookupDn],
             ),
-            getAccess(dn, undefined, rid(res)),
+            getAccess(lookupDn, undefined, rid(res)),
             roleCatalog(),
           ]);
 
@@ -1406,7 +1470,8 @@ export function adminApiRouter(): Router {
           return;
         }
         const session = (req as any).adminSession as PortalSession;
-        const dn = String(req.body.dn ?? "");
+        // An ordinary administrator who names the owner's personal group is answered exactly as for any unknown group: the write lands on the empty stand-in, never on the owner.
+        const dn = await groupLookupDnFor(String(req.body.dn ?? ""), await isPlatformAdminSession(session));
         // Separation of duties: the per-user access check protects the user's own page, but these group routes took any dn,
         // including the administrator's own personal group or a group they belong to - a way to widen their own access.
         if ((dn === personalGroupDn(session.accountId) || session.groups.includes(dn)) && !(await isPlatformAdminSession(session))) {
@@ -1450,7 +1515,7 @@ export function adminApiRouter(): Router {
           return;
         }
         const session = (req as any).adminSession as PortalSession;
-        const dn = String(req.body.dn ?? "");
+        const dn = await groupLookupDnFor(String(req.body.dn ?? ""), await isPlatformAdminSession(session));
         // Separation of duties: the per-user access check protects the user's own page, but these group routes took any dn,
         // including the administrator's own personal group or a group they belong to - a way to widen their own access.
         if ((dn === personalGroupDn(session.accountId) || session.groups.includes(dn)) && !(await isPlatformAdminSession(session))) {
@@ -1535,7 +1600,7 @@ export function adminApiRouter(): Router {
           return;
         }
         const session = (req as any).adminSession as PortalSession;
-        const dn = String(req.body.dn ?? "");
+        const dn = await groupLookupDnFor(String(req.body.dn ?? ""), await isPlatformAdminSession(session));
         // Separation of duties: the per-user access check protects the user's own page, but these group routes took any dn,
         // including the administrator's own personal group or a group they belong to - a way to widen their own access.
         if ((dn === personalGroupDn(session.accountId) || session.groups.includes(dn)) && !(await isPlatformAdminSession(session))) {
@@ -1775,19 +1840,19 @@ export function adminApiRouter(): Router {
               ORDER BY e.created_at DESC LIMIT 1
            ) ev ON TRUE
            WHERE a.kind = 'Session' AND (a.expires_at IS NULL OR a.expires_at > NOW())
-             AND NOT u.is_platform_admin
+             AND ($4::boolean OR NOT u.is_platform_admin)
              AND ($3::text = '' OR u.email ILIKE '%' || $3 || '%' OR concat_ws(' ', u.given_name, u.family_name) ILIKE '%' || $3 || '%')
            ORDER BY a.created_at DESC
            LIMIT $1 OFFSET $2`,
-            [pageSize, (page - 1) * pageSize, search],
+            [pageSize, (page - 1) * pageSize, search, await isPlatformAdminSession(session)],
           ),
           pool.query<{ count: string }>(
             `SELECT COUNT(*) FROM oidc_artifacts a
                JOIN idp_users u ON u.id::text = a.payload->>'accountId'
               WHERE a.kind = 'Session' AND (a.expires_at IS NULL OR a.expires_at > NOW())
-                AND NOT u.is_platform_admin
+                AND ($2::boolean OR NOT u.is_platform_admin)
                 AND ($1::text = '' OR u.email ILIKE '%' || $1 || '%' OR concat_ws(' ', u.given_name, u.family_name) ILIKE '%' || $1 || '%')`,
-            [search],
+            [search, await isPlatformAdminSession(session)],
           ),
         ]);
         const total = Number(countRows[0].count);
@@ -1831,7 +1896,8 @@ export function adminApiRouter(): Router {
         const q = String(req.query.q ?? "").trim().slice(0, 200);
         const reason = String(req.query.reason ?? "").trim().slice(0, 40);
 
-        const f = buildLoginFilter({ success: successFilter, q, reason, from, to });
+        const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
+        const f = buildLoginFilter({ success: successFilter, q, reason, from, to }, viewerIsPlatformAdmin);
         const [{ rows: logins }, { rows: countRows }, { rows: reasonRows }] = await Promise.all([
           pool.query(
             `SELECT e.id, e.email, u.id::text AS account_id, e.success, e.reason, e.ip, e.user_agent, e.created_at
@@ -1852,7 +1918,8 @@ export function adminApiRouter(): Router {
           pool.query<{ reason: string }>(
             `SELECT DISTINCT e.reason FROM idp_login_events e
                LEFT JOIN idp_users u ON lower(u.email) = e.email
-              WHERE e.reason <> '' AND (u.id IS NULL OR NOT u.is_platform_admin) ORDER BY e.reason`,
+              WHERE e.reason <> '' AND ($1::boolean OR u.id IS NULL OR NOT u.is_platform_admin) ORDER BY e.reason`,
+            [viewerIsPlatformAdmin],
           ),
         ]);
 
@@ -1892,7 +1959,7 @@ export function adminApiRouter(): Router {
         // has no action to take on it. (The public JWKS document itself is unaffected.)
         const canManage = await isPlatformAdminSession(session);
         if (!canManage) {
-          sendError(res, 403, "ERR-PLATFORM-ADMIN-ONLY", "Signing keys are visible to the platform administrator only.");
+          sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
           return;
         }
         const keys = await listSigningKeys();
@@ -1943,14 +2010,15 @@ export function adminApiRouter(): Router {
           to: parseIsoDate(req.query.to),
         };
 
+        const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
         const [entries, total, actions] = await Promise.all([
-          listAudit(filter, pageSize, (page - 1) * pageSize),
-          countAudit(filter),
-          distinctAuditActions(),
+          listAudit(filter, pageSize, (page - 1) * pageSize, viewerIsPlatformAdmin),
+          countAudit(filter, viewerIsPlatformAdmin),
+          distinctAuditActions(viewerIsPlatformAdmin),
         ]);
 
         sendOk(res, {
-          entries,
+          entries: presentAuditRows(entries, viewerIsPlatformAdmin),
           actions,
           filters: { ...filter, from: filter.from ?? "", to: filter.to ?? "" },
           pagination: {
@@ -1990,11 +2058,15 @@ export function adminApiRouter(): Router {
         // Refreshes what the health check and System page report, then answers. `pin` (what an acknowledgement is bound to) stays server-side.
         const chain = await runAuditChainCheck();
         const session = (_req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
+        const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
         res.set("cache-control", "no-store");
         sendOk(res, {
-          chain: { ...chain, breaks: chain.breaks.map(({ pin: _pin, ...b }) => b) },
-          // Only the platform administrator may acknowledge a break; the page offers the button to nobody else.
-          viewerIsPlatformAdmin: await isPlatformAdminSession(session),
+          // Everyone else is told only whether the log holds: counts, ranges and problems could name rows that are hidden from them.
+          chain: presentChainVerification(
+            { ...chain, breaks: chain.breaks.map(({ pin: _pin, ...b }) => b) },
+            viewerIsPlatformAdmin,
+          ),
+          canAcknowledge: viewerIsPlatformAdmin,
           minReasonLength: MIN_ACK_REASON_LENGTH,
           csrf: issueAdminCsrf(res),
         });

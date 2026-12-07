@@ -39,7 +39,14 @@ import {
   GmsInternalApiError,
   getGmsUserStatus,
   listGmsOffices,
+  putGmsUserRoles,
+  type GmsRoleWriteResult,
 } from "./gms-internal-client.js";
+import { getGrantedRoles, setGrantedRoles } from "../auth/client-user-roles.js";
+import {
+  resolveGmsRolesDetailedByEmail,
+  type GmsRoleSource,
+} from "../auth/client-role-claims.js";
 import { APP_REGISTRY } from "../portal/catalog.js";
 
 const DMS_RP = "edams";
@@ -168,7 +175,15 @@ export interface AccessState {
   // mappings-multi-role.sql.
   dmsRoles: string[];
   dmsError: string | null;
+  /** The first of `gmsRoles` (or null). Kept for older readers; new code reads `gmsRoles`. */
   gmsRole: string | null;
+  /**
+   * The GMS roles SSO assigns: for a person, their explicit grant, else the roles their directory groups map to (what the sign-in
+   * bridge would give them); for a group, the group's own mapping. EMPTY when SSO has nothing beyond the `guest` fallback.
+   */
+  gmsRoles: string[];
+  /** Where `gmsRoles` came from. `default` means SSO assigns nothing. */
+  gmsRoleSource: GmsRoleSource;
   officeId: number | null;
 }
 
@@ -199,9 +214,9 @@ export async function getAccess(
     dmsError =
       "DMS_INTERNAL_API_KEY is not configured — set it in .env to manage DMS roles here.";
   }
-  const [{ rows: gmsRows }, { rows: officeRows }] = await Promise.all([
+  const [{ rows: gmsRows }, { rows: officeRows }, personGms] = await Promise.all([
     pool.query<{ role_name: string }>(
-      "SELECT role_name FROM idp_gms_role_mappings WHERE group_dn = $1",
+      "SELECT role_name FROM idp_gms_role_mappings WHERE group_dn = $1 ORDER BY role_name",
       [dn],
     ),
     email
@@ -210,11 +225,26 @@ export async function getAccess(
           [email.toLowerCase()],
         )
       : Promise.resolve({ rows: [] as { office_id: number }[] }),
+    // For a person: what the bridge gives them (explicit grant, else every group's mapping), via the one rule in auth/client-role-claims.ts.
+    email ? resolveGmsRolesDetailedByEmail(email) : Promise.resolve(null),
   ]);
+  // A person with only the `guest` fallback has NO assignment from SSO: shown as empty, never as a role someone chose.
+  const gmsRoles = personGms
+    ? personGms.source === "default"
+      ? []
+      : personGms.roles
+    : gmsRows.map((r) => r.role_name);
+  const gmsRoleSource: GmsRoleSource = personGms
+    ? personGms.source
+    : gmsRows.length > 0
+      ? "mapping"
+      : "default";
   return {
     dmsRoles,
     dmsError,
-    gmsRole: gmsRows[0]?.role_name ?? null,
+    gmsRole: gmsRoles[0] ?? null,
+    gmsRoles,
+    gmsRoleSource,
     officeId: officeRows[0]?.office_id ?? null,
   };
 }
@@ -436,11 +466,18 @@ export async function applyAccess(
   email: string,
   dn: string,
   dmsRoles: string[],
-  gmsRole: string,
+  gmsRoles: string[],
   officeId: number | null,
   actorEmail: string,
   req: Request,
   requestId?: string,
+  options: {
+    /**
+     * false = leave GMS entirely alone (no entitlement, grant, mapping, office or GMS write). For the scripts that only set DMS roles and
+     * must keep a person's GMS access exactly as it is. Default true: the form saves the whole access, GMS included.
+     */
+    touchGms?: boolean;
+  } = {},
 ): Promise<void> {
   // FIX: unlike addUserToGroup/removeUserFromGroup (which revoke on every call
   // since each represents one deliberate add/remove), this function is called
@@ -473,19 +510,58 @@ export async function applyAccess(
     if (currentDmsRoles === null || !sortedEq(currentDmsRoles, dmsRoles))
       accessChanged = true;
   }
-  {
-    const { rows } = await pool.query<{ role_name: string }>(
-      "SELECT role_name FROM idp_gms_role_mappings WHERE group_dn = $1",
-      [dn],
-    );
-    if ((rows[0]?.role_name ?? "") !== (gmsRole || "")) accessChanged = true;
-  }
-  {
-    const { rows } = await pool.query<{ office_id: number }>(
-      "SELECT office_id FROM idp_gms_user_office WHERE email = $1",
-      [email.toLowerCase()],
-    );
-    if ((rows[0]?.office_id ?? null) !== officeId) accessChanged = true;
+  // ---- GMS: snapshot before anything is written -------------------------------------------------------------------------------
+  // The single per-person store of GMS roles in SSO is the explicit GRANT (auth/client-user-roles.ts, client 'gms'): the same store GMS's own
+  // admin screen writes. A save writes the EXACT set chosen, clears the person's own-group (personal DN) mapping rows so there is one truth,
+  // and pushes the same set into GMS's local role table so a removed role is really removed. Everything the write changes is remembered
+  // here so a failed push can put it all back.
+  const touchGms = options.touchGms !== false;
+  const wantedGms = Array.from(new Set(gmsRoles.filter(Boolean)));
+  /** What the person's GMS roles must be after this call: the chosen set, or just `guest` for "no GMS access". */
+  const wantedLocalGms = wantedGms.length > 0 ? wantedGms : ["guest"];
+  const gmsConfigured = Boolean(IDP_CONFIG.gms.internalApiKey);
+  let gmsSnapshot: {
+    grant: string[];
+    personalMapping: string[];
+    entitled: boolean;
+    office: number | null;
+  } | null = null;
+  let previousSsoGms: string[] = [];
+  let liveGmsBefore: LiveAppStatus | null = null;
+  if (touchGms) {
+    const [grant, mapping, entitlement, office] = await Promise.all([
+      getGrantedRoles(email, "gms"),
+      pool.query<{ role_name: string }>(
+        "SELECT role_name FROM idp_gms_role_mappings WHERE group_dn = $1 ORDER BY role_name",
+        [dn],
+      ),
+      pool.query(
+        "SELECT 1 FROM idp_app_entitlements WHERE relying_party = $1 AND group_dn = $2",
+        ["gms", dn],
+      ),
+      pool.query<{ office_id: number }>(
+        "SELECT office_id FROM idp_gms_user_office WHERE email = $1",
+        [email.toLowerCase()],
+      ),
+    ]);
+    gmsSnapshot = {
+      grant,
+      personalMapping: mapping.rows.map((r) => r.role_name),
+      entitled: (entitlement.rowCount ?? 0) > 0,
+      office: office.rows[0]?.office_id ?? null,
+    };
+    // What SSO assigned this person before: the explicit grant, else the roles their own group mapped to.
+    previousSsoGms = gmsSnapshot.grant.length > 0 ? gmsSnapshot.grant : gmsSnapshot.personalMapping;
+    if (!sortedEq(previousSsoGms, wantedGms)) accessChanged = true;
+    if (gmsSnapshot.office !== officeId) accessChanged = true;
+    if (gmsConfigured) {
+      // What GMS really holds. A role can be removed from GMS without SSO's own assignment changing (SSO said super_admin, GMS had
+      // host as well and the administrator unticks host), so GMS's own state counts as part of "something changed". If it cannot
+      // be read, treat it as changed: under-revoking is the gap, a needless sign-out is only an inconvenience.
+      liveGmsBefore = await liveGmsStatus(email, requestId);
+      if (liveGmsBefore.error) accessChanged = true;
+      else if (liveGmsBefore.exists && !sortedEq(liveGmsBefore.roles, wantedLocalGms)) accessChanged = true;
+    }
   }
 
   await pool.query(
@@ -600,67 +676,204 @@ export async function applyAccess(
   // one held connection, rather than several independent pool.query calls that
   // could each land on a different pooled client and partially apply.
   const normalizedEmail = email.toLowerCase();
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    if (gmsRole) {
-      await client.query(
-        "INSERT INTO idp_app_entitlements (relying_party, group_dn) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        ["gms", dn],
-      );
-      await client.query(
-        "DELETE FROM idp_gms_role_mappings WHERE group_dn = $1",
-        [dn],
-      );
-      await client.query(
-        "INSERT INTO idp_gms_role_mappings (group_dn, role_name) VALUES ($1, $2)",
-        [dn, gmsRole],
-      );
-      if (officeId) {
+
+  // The DMS side was already written and cannot join the IdP transaction (nor the GMS write): when anything GMS-side fails, put it back, or a
+  // demotion stays applied in DMS while SSO (and the user's live session) still hold the old state. If even that fails, the sync is
+  // unknown: revoke the user's sessions and leave a desync row for the administrators.
+  const restoreDms = async (why: string): Promise<void> => {
+    if (previousDmsRoles && IDP_CONFIG.dmsInternalApiKey && !sortedEq(previousDmsRoles, dmsRoles)) {
+      const restored = await withRetries(async () => { await putDmsRoleMapping(IDP_CONFIG.dmsDefaultTenant, dn, previousDmsRoles!, actorEmail, requestId); }, 3, 250);
+      if (!restored) {
+        await writeAudit(req, actorEmail, 'entitlement.desync', dn, { relyingParty: DMS_RP, userId, detail: `${why} and putting the DMS mapping back also failed; DMS holds the NEW roles while SSO holds the old state.` }).catch(() => {});
+        await revokeAllSessions(userId, email).catch(() => {});
+      }
+    }
+  };
+
+  /** Put the IdP's GMS state (grant, personal mapping, entitlement, office) back exactly as the snapshot above recorded it. */
+  const restoreGmsIdpState = async (): Promise<boolean> => {
+    const snap = gmsSnapshot;
+    if (!snap) return true;
+    return withRetries(
+      async () => {
+        const c = await pool.connect();
+        try {
+          await c.query("BEGIN");
+          await setGrantedRoles(normalizedEmail, "gms", snap.grant, actorEmail, c);
+          await c.query("DELETE FROM idp_gms_role_mappings WHERE group_dn = $1", [dn]);
+          if (snap.personalMapping.length > 0) {
+            await c.query(
+              "INSERT INTO idp_gms_role_mappings (group_dn, role_name) SELECT $1, r FROM unnest($2::text[]) AS r",
+              [dn, snap.personalMapping],
+            );
+          }
+          if (snap.entitled) {
+            await c.query("INSERT INTO idp_app_entitlements (relying_party, group_dn) VALUES ($1, $2) ON CONFLICT DO NOTHING", ["gms", dn]);
+          } else {
+            await c.query("DELETE FROM idp_app_entitlements WHERE relying_party = $1 AND group_dn = $2", ["gms", dn]);
+          }
+          if (snap.office !== null) {
+            await c.query(
+              `INSERT INTO idp_gms_user_office (email, office_id) VALUES ($1, $2)
+               ON CONFLICT (email) DO UPDATE SET office_id = EXCLUDED.office_id`,
+              [normalizedEmail, snap.office],
+            );
+          } else {
+            await c.query("DELETE FROM idp_gms_user_office WHERE email = $1", [normalizedEmail]);
+          }
+          await c.query("COMMIT");
+        } catch (e) {
+          await c.query("ROLLBACK").catch(() => {});
+          throw e;
+        } finally {
+          c.release();
+        }
+      },
+      3,
+      250,
+    );
+  };
+
+  let gmsPush: GmsRoleWriteResult | null = null;
+  if (touchGms) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (wantedGms.length > 0) {
         await client.query(
-          `INSERT INTO idp_gms_user_office (email, office_id) VALUES ($1, $2)
-           ON CONFLICT (email) DO UPDATE SET office_id = EXCLUDED.office_id`,
-          [normalizedEmail, officeId],
+          "INSERT INTO idp_app_entitlements (relying_party, group_dn) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+          ["gms", dn],
         );
+        // The exact set the administrator chose, in the one per-person store (the same one GMS's own admin screen writes) ...
+        await setGrantedRoles(normalizedEmail, "gms", wantedGms, actorEmail, client);
+        // ... and the person's own-group mapping rows removed, so there is one truth, not a grant that disagrees with a mapping.
+        // Group-level (non-personal) mappings are not touched here.
+        await client.query(
+          "DELETE FROM idp_gms_role_mappings WHERE group_dn = $1",
+          [dn],
+        );
+        if (officeId) {
+          await client.query(
+            `INSERT INTO idp_gms_user_office (email, office_id) VALUES ($1, $2)
+             ON CONFLICT (email) DO UPDATE SET office_id = EXCLUDED.office_id`,
+            [normalizedEmail, officeId],
+          );
+        } else {
+          await client.query("DELETE FROM idp_gms_user_office WHERE email = $1", [
+            normalizedEmail,
+          ]);
+        }
       } else {
+        await client.query(
+          "DELETE FROM idp_app_entitlements WHERE relying_party = $1 AND group_dn = $2",
+          ["gms", dn],
+        );
+        await setGrantedRoles(normalizedEmail, "gms", [], actorEmail, client);
+        await client.query(
+          "DELETE FROM idp_gms_role_mappings WHERE group_dn = $1",
+          [dn],
+        );
         await client.query("DELETE FROM idp_gms_user_office WHERE email = $1", [
           normalizedEmail,
         ]);
       }
-    } else {
-      await client.query(
-        "DELETE FROM idp_app_entitlements WHERE relying_party = $1 AND group_dn = $2",
-        ["gms", dn],
-      );
-      await client.query(
-        "DELETE FROM idp_gms_role_mappings WHERE group_dn = $1",
-        [dn],
-      );
-      await client.query("DELETE FROM idp_gms_user_office WHERE email = $1", [
-        normalizedEmail,
-      ]);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      await restoreDms("The GMS write failed after the DMS mapping was changed");
+      throw err;
+    } finally {
+      client.release();
     }
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    // The DMS side was already written and cannot join this transaction: put it back, or a demotion stays applied in DMS
-    // while SSO (and the user's live session) still hold the old state. If even that fails, the sync is unknown: revoke
-    // the user's sessions and leave a desync row for the administrators.
-    if (previousDmsRoles && IDP_CONFIG.dmsInternalApiKey && !sortedEq(previousDmsRoles, dmsRoles)) {
-      const restored = await withRetries(async () => { await putDmsRoleMapping(IDP_CONFIG.dmsDefaultTenant, dn, previousDmsRoles!, actorEmail, requestId); }, 3, 250);
-      if (!restored) {
-        await writeAudit(req, actorEmail, 'entitlement.desync', dn, { relyingParty: DMS_RP, userId, detail: 'The GMS write failed after the DMS mapping was changed and putting the DMS mapping back also failed; DMS holds the NEW roles while SSO holds the old state.' }).catch(() => {});
-        await revokeAllSessions(userId, email).catch(() => {});
+
+    // ---- push the same set into GMS's own role table -------------------------------------------------------------------------
+    // A union of "what GMS has" and "what SSO says" can never remove a role; writing the set into GMS is what does. Nothing to push when
+    // GMS already holds exactly this set, or when the person has no GMS account yet (the first sign-in provisions it with the grant).
+    if (!gmsConfigured) {
+      if (accessChanged) logger.warn({ email: normalizedEmail }, "[idp:admin] GMS_INTERNAL_API_KEY is not configured: the GMS roles were saved in SSO only and nothing was pushed to GMS");
+    } else {
+      const before = liveGmsBefore;
+      const mustPush =
+        before === null ||
+        Boolean(before.error) ||
+        (before.exists && !sortedEq(before.roles, wantedLocalGms));
+      if (mustPush) {
+        let failure: unknown = null;
+        try {
+          gmsPush = await putGmsUserRoles(email, wantedLocalGms, actorEmail, requestId);
+          if (gmsPush === null && before?.exists === true) {
+            // GMS reported this account a moment ago and now says it has none: that is not "no account yet", it is an older GMS
+            // that does not have the role endpoint (a missing route answers 404 too). Treating it as success would leave GMS unchanged.
+            throw new GmsInternalApiError(
+              "GMS answered that it has no account for this person although it had just reported one (an older GMS without the role endpoint?)",
+              502,
+              "ERR-GMS-ROLES-ENDPOINT",
+            );
+          }
+        } catch (err) {
+          failure = err;
+          // A timeout does not mean "not applied": GMS may have committed just before the abort. Read it back first.
+          if (err instanceof GmsInternalApiError && err.code === "ERR-GMS-TIMEOUT") {
+            const now = await liveGmsStatus(email, requestId);
+            if (!now.error && now.exists && sortedEq(now.roles, wantedLocalGms)) {
+              logger.warn({ email: normalizedEmail }, "[idp:admin] GMS role write timed out but had been applied; continuing");
+              failure = null;
+            }
+          }
+        }
+        if (failure) {
+          const restored = await restoreGmsIdpState();
+          if (!restored) {
+            // Could not put SSO back: this is now a confirmed desync and must never vanish into a swallowed catch.
+            await writeAudit(req, actorEmail, "entitlement.desync", dn, {
+              relyingParty: "gms",
+              userId,
+              wantedGmsRoles: wantedGms,
+              detail:
+                "The push of this person's GMS roles into GMS failed and putting SSO's grant, personal mapping, entitlement and office back also failed after 3 attempts. " +
+                "SSO now holds the NEW set while GMS holds its old roles: reconcile idp_client_user_roles and idp_gms_role_mappings for this person manually.",
+              gmsWriteError: (failure as Error).message,
+            }).catch((auditErr) => {
+              logger.error({ err: auditErr }, "[idp:admin] failed to write entitlement.desync audit row");
+            });
+            await revokeAllSessions(userId, email).catch(() => {});
+          }
+          await restoreDms("The GMS role push failed after the DMS mapping was changed");
+          const message = `GMS role update failed — access change was not applied: ${(failure as Error).message}`;
+          if (failure instanceof GmsInternalApiError) {
+            const status = [409, 422].includes(failure.status) ? failure.status : failure.status === 503 ? 503 : 502;
+            throw new GmsInternalApiError(message, status, failure.code);
+          }
+          throw new Error(message);
+        }
       }
     }
-    throw err;
-  } finally {
-    client.release();
+
+    // One audit row for what changed, with the role names before and after (names only; nothing secret). Written after the
+    // writes succeeded so it never describes a change that was put back. Best-effort, like the other side-effect audit rows.
+    const ssoRolesChanged = !sortedEq(previousSsoGms, wantedGms);
+    const gmsLocalChanged = Boolean(liveGmsBefore && !liveGmsBefore.error && liveGmsBefore.exists && !sortedEq(liveGmsBefore.roles, wantedLocalGms));
+    if (ssoRolesChanged || gmsLocalChanged) {
+      await writeAudit(req, actorEmail, "user.gms_roles.set", email, {
+        userId,
+        before: previousSsoGms,
+        after: wantedGms,
+        gmsLocalBefore: liveGmsBefore && !liveGmsBefore.error && liveGmsBefore.exists ? liveGmsBefore.roles : null,
+        gmsLocalAfter: gmsPush ? gmsPush.roles : liveGmsBefore && !liveGmsBefore.error && liveGmsBefore.exists ? liveGmsBefore.roles : null,
+        removedInGms: gmsPush?.removed ?? [],
+        addedInGms: gmsPush?.added ?? [],
+        gmsSessionsRevoked: gmsPush?.sessionsRevoked ?? 0,
+        source: "console",
+      }).catch((auditErr) => {
+        logger.error({ err: auditErr, userId }, "[idp:admin] failed to write audit row for user.gms_roles.set — the change is applied, the audit chain has a gap");
+      });
+    }
   }
 
   // Same reasoning as addUserToGroup/removeUserFromGroup: this can grant or
   // change an app role, so a real change must invalidate existing sessions —
   // conditioned on accessChanged (computed above) so a no-op re-save doesn't.
+  // That includes a pure removal: the set SSO assigned, or the roles GMS holds, differ from what was chosen.
   if (accessChanged) {
     await revokeAllSessions(userId, email);
   }

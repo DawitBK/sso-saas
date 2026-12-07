@@ -335,7 +335,7 @@ describe('the gate (OWNER_VERIFICATION_REQUIRED true)', () => {
     expect((await call('PUT', '/op/gms', { session: 'sessAdmin' })).status).toBe(200);
     const inline = await call('POST', '/inline', { session: 'sessAdmin' });
     expect(inline.status).toBe(403);
-    expect(inline.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(inline.json.error.code).toBe('ERR-FORBIDDEN');
     await settle(50);
     expect(events.some((e) => e.kind === 'owner_op_denied' && e.detail?.reason === 'not_platform_admin')).toBe(true);
   });

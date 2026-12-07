@@ -30,7 +30,7 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   /** Shown to the platform administrator only. */
-  platformAdminOnly?: boolean;
+  restricted?: boolean;
 }
 interface NavSection {
   href?: string;
@@ -57,10 +57,10 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: '/admin/sessions', label: 'Sessions', icon: Activity },
       { href: '/admin/logins', label: 'Sign-ins', icon: LogIn },
-      { href: '/admin/keys', label: 'Keys', icon: KeyRound, platformAdminOnly: true },
+      { href: '/admin/keys', label: 'Keys', icon: KeyRound, restricted: true },
       { href: '/admin/audit', label: 'Audit', icon: ScrollText },
-      { href: '/admin/owner-verification', label: 'Owner verification', icon: Fingerprint, platformAdminOnly: true },
-      { href: '/admin/security-incidents', label: 'Security incidents', icon: ShieldAlert, platformAdminOnly: true },
+      { href: '/admin/owner-verification', label: 'Owner verification', icon: Fingerprint, restricted: true },
+      { href: '/admin/security-incidents', label: 'Security incidents', icon: ShieldAlert, restricted: true },
     ],
   },
   {
@@ -68,7 +68,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { href: '/admin/system', label: 'System health', icon: HeartPulse },
       { href: '/admin/settings', label: 'Settings', icon: SlidersHorizontal },
-      { href: '/admin/licenses', label: 'Licences', icon: BadgeCheck, platformAdminOnly: true },
+      { href: '/admin/licenses', label: 'Licences', icon: BadgeCheck, restricted: true },
     ],
   },
 ];
@@ -110,7 +110,7 @@ function storeWidth(w: number) {
   widthListeners.forEach((cb) => cb());
 }
 
-export function AdminSidebar({ isPlatformAdmin = false }: { isPlatformAdmin?: boolean }) {
+export function AdminSidebar({ fullAccess = false }: { fullAccess?: boolean }) {
   const pathname = usePathname();
   const { theme, setTheme } = useThemeStore();
   const sidebarRef = useRef<HTMLElement>(null);
@@ -225,7 +225,7 @@ export function AdminSidebar({ isPlatformAdmin = false }: { isPlatformAdmin?: bo
                 <ChevronRight className="chevron" aria-hidden="true" />
               </summary>
               <div className="group-items">
-                {section.items!.filter((item) => !item.platformAdminOnly || isPlatformAdmin).map((item) => (
+                {section.items!.filter((item) => !item.restricted || fullAccess).map((item) => (
                   <Link
                     key={item.href}
                     href={item.href}

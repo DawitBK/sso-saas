@@ -333,7 +333,7 @@ describe('making the new person an IdP administrator at creation is for the plat
   it('an IdP administrator who asks for it is refused and nothing is created', async () => {
     const r = await call('POST', '/users', body('pa-refused', { is_admin: true }));
     expect(r.status).toBe(403);
-    expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(r.json.error.code).toBe('ERR-FORBIDDEN');
     expect((await pool.query('SELECT 1 FROM idp_users WHERE email = $1', [email('pa-refused')])).rowCount).toBe(0);
   });
 
@@ -411,7 +411,7 @@ describe('Keys is the platform administrator only', () => {
   it('a console administrator gets 403', async () => {
     const r = await call('GET', '/keys');
     expect(r.status).toBe(403);
-    expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(r.json.error.code).toBe('ERR-FORBIDDEN');
   });
 });
 

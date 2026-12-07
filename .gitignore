@@ -15,3 +15,6 @@ test-results.json
 
 .DS_Store
 Thumbs.db
+
+# local runtime logs (they carry machine paths)
+backend/logs/

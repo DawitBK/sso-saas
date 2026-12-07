@@ -303,7 +303,9 @@ every six hours and shortly after start; while any break is unexplained the Syst
 What to do when it is red: open Admin > Audit log > Verify integrity, read each problem, and decide.
 - *An entry was edited / missing / reordered / the start deleted* (`hash`, `linkage`, `ordering`, `head`): find out why. If it is old and explained (a restore from an older backup, a
   hand repair) the **platform administrator** acknowledges it with a reason of at least 20 characters. The problem stays listed, marked acknowledged; the acknowledgement becomes an entry in
-  the chain; if that entry is altered again it is a new open problem. Nobody else can acknowledge.
+  the chain; if that entry is altered again it is a new open problem. Nobody else can acknowledge. **Only the platform administrator sees this list.** An ordinary administrator who presses
+  "Verify integrity" is told only whether the log holds ("passed its integrity check" or "failed"), with no entry count, sequence range, problem or acknowledgement: any of those could name a row
+  that is hidden from them (see "The platform administrator is invisible", below).
 - *The end deleted or the last entry edited / the whole log deleted* (`tail`, `empty`): recent entries are missing. This cannot be acknowledged. Restore the database from the last good backup
   (`BACKUP-RESTORE-MANUAL-PROD.md`) and look for how it happened.
 `npm run audit:verify` prints the same list from a terminal. Dev only: `npm run db:ack:dev-audit` acknowledges the ten July 2026 entries in the dev database.
@@ -328,7 +330,7 @@ process (a restart takes seconds); a second process is for when that stops being
 ## 15. 2026-10-19: platform licensing
 
 Contract: `/docs/operations/PLATFORM-LICENSING.md` (canonical; this section is the SSO half). One licence per system (`sso`, `gms`, `dms`), kept in SSO's `licenses` table (migration 025), managed by the
-**platform administrator only** at Admin > Licences (the same line as the signing keys: a console administrator sees the page explain that and nothing else). A system with **no licence row is not restricted at
+**platform administrator only** at Admin > Licences (the same line as the signing keys: a console administrator who types the address gets the ordinary "you do not have access" words and nothing about who the page is for). A system with **no licence row is not restricted at
 all**; migration 025 creates no rows, so deploying it changes nothing until someone saves a licence.
 
 - **States:** active, expiring (the last `warn_days` before expiry), grace (`grace_days` after it, full function), expired (read-only). Perpetual = "Never expires". Computed by `src/licenses/state.ts`, which GMS and DMS copy.
@@ -424,3 +426,26 @@ Tests: `tests/incident-ack-while-locked.test.ts` (the whole sequence on a scratc
 - **Per-user App access.** The user page in the console has an App access panel (the entitlements of the person's own group).
 - **Sign-out address.** The sign-out page and its redirect are built for the issuer's own address, whatever Host the proxy chain reports (`oidc/end-session-origin.ts`). On the mirror, where Apache does not preserve the Host, the form used to post to the frontend's internal address and sign-out stalled. Check: `npm run verify:end-session-origin`.
 - **Licences.** A client licence that may also run standalone (`modes` contains `standalone`) is not tied to SSO's end date; an SSO-only licence ends with SSO, with SSO's grace days capped at the client's own hard stop (`licenses/follow.ts`).
+
+## 19. 2026-11-30: GMS roles are given and taken from the console
+
+- **Several GMS roles per person.** The user page’s Access panel has checkboxes over the GMS role catalog (it was one drop-down). Saving writes the EXACT set chosen as the person’s own grant (`idp_client_user_roles`, client `gms`: the same store GMS’s own admin screen writes), removes the roles their own group (personal DN) used to give in `idp_gms_role_mappings` so there is one truth, and pushes the same set into GMS’s local role table (`PUT /internal/sso/users/by-email/:email/roles`). Group-level mappings are not touched.
+- **What it shows.** “GMS currently has: ...” is read from GMS. The boxes are pre-ticked with what SSO assigns plus what GMS holds, so a first save cannot drop a role the person already has. Unticking asks for confirmation: it removes the role in GMS and signs the person out of GMS.
+- **If GMS refuses or cannot be reached** the save changes nothing (SSO is put back from a snapshot; a failed put-back is audited as `entitlement.desync`). A person with no GMS account yet is not an error: the grant is applied at their first sign-in. No roles ticked means no GMS access: GMS is set to `guest`.
+- **Sessions.** A pure removal ends the person’s sessions, including when SSO’s own assignment did not change but GMS held a role that is now removed. Audit: `user.gms_roles.set` with the role names before and after.
+- **Scripts.** `applyAccess(..., gmsRoles: string[], ..., { touchGms: false })` leaves GMS entirely alone; the collected-users seed uses it.
+
+## The platform administrator is invisible (restated 2026-12-03)
+
+To every other administrator the platform administrator does not exist: no screen, reply, error, count or audit row may say, or let them work out, that such an account acts here. One rule, in one place each:
+
+- **Audit rows.** The platform administrator's own actions are written under the anonymous actor (`ANONYMOUS_ACTOR`, `auth/platform-admin.ts`) so the chain stays gap-free. Every audit view for anyone else hides those rows: the
+  list, its count and action drop-down, the CSV export, the dashboard's seven-day count and the "recent actions on this person" panel all go through `buildAuditFilter(filter, viewerIsPlatformAdmin)`; the flag defaults to
+  "not the platform administrator", so a new caller is safe by default. The rows stay in the table and in the hash chain.
+- **No gaps.** Stored row ids and sequence numbers are consecutive, so a hidden row would be a gap. `presentAuditRows` gives everyone else an opaque id and a blank sequence number, and `presentChainVerification` gives them
+  only whether the log holds (no counts, ranges, problems or acknowledgements).
+- **Refusals.** Anything reserved to the platform administrator answers anyone else with the ordinary `403 ERR-FORBIDDEN` "You do not have permission to do that." The old `ERR-PLATFORM-ADMIN-ONLY` code no longer exists.
+- **Names.** "Changed by" lines go through `actorForViewer` (anonymous actor reads "An administrator" to everyone else). API fields say what the viewer can do (`canEdit`, `canAcknowledge`, `fullAccess`), never who the viewer is.
+  Locked settings read "Read-only". No page text, comment-in-markup or API description shown to an ordinary administrator may use the words "platform administrator".
+- **Proof.** `backend/tests/platform-admin-visibility.test.ts` (the rule), the `*-api.test.ts` files (over HTTP) and `frontend/e2e/platform-admin-invisible.spec.ts` (every console page and the replies they are built from, in a real
+  browser as an ordinary administrator). Do not add a "show platform administrator" switch, a label for it, or a count that includes its rows.

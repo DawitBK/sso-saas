@@ -405,7 +405,7 @@ export default function NewUserPage() {
               </label>
               <p className="admin-hint" style={{ margin: "0 0 8px" }}>
                 A limited administrator: users, groups, access, sessions, sign-ins and audit. They cannot see or change licences, tenants,
-                signing keys, sign-in clients or who else is an administrator, and the platform administrator is invisible to them.
+                signing keys, sign-in clients or who else is an administrator.
               </p>
             </div>
           )}

@@ -15,7 +15,15 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { startProvider, useScratchDatabase, type Harness } from './harness.js';
 
 const KUP = path.resolve(import.meta.dirname, '../../../kup');
-const sdkRequire = createRequire(path.join(KUP, 'sdk/package.json'));
+// ajv is this package's own dev dependency: borrowing it from the sibling kup/sdk workspace made the test unrunnable anywhere that workspace is absent.
+const sdkRequire = createRequire(import.meta.url);
+// The company tree keeps the shared standards and SDK templates in the kup workspace; a standalone edition carries copies under backend/docs/standards
+// (deploy/saas-sync.cjs, EXTRAS). The first place that has the file wins, so the same test runs in both.
+const shared = (kupRel: string, localRel: string): string => {
+  const found = [path.join(KUP, kupRel), path.join(import.meta.dirname, '..', localRel)].find((p) => fs.existsSync(p));
+  if (!found) throw new Error(`shared file not found: ${kupRel} (also looked for ${localRel})`);
+  return found;
+};
 const AjvCtor = sdkRequire('ajv/dist/2020.js') as typeof import('ajv/dist/2020.js').default;
 
 const SECRET = 'service-secret-alpha-0123456789-abcdefghij';
@@ -75,7 +83,7 @@ before(async () => {
   pool = (await import('../src/db/pool.js')).pool;
   metrics = await import('../src/ops/serviceMetrics.js');
   h = await startProvider();
-  const schema = JSON.parse(fs.readFileSync(path.join(KUP, 'docs/standards/schemas/service-token.schema.json'), 'utf8'));
+  const schema = JSON.parse(fs.readFileSync(shared('docs/standards/schemas/service-token.schema.json', 'docs/standards/schemas/service-token.schema.json'), 'utf8'));
   const validate = new AjvCtor({ allErrors: true, strict: false }).compile(schema);
   validateSchema = (t) => ({ ok: validate({ header: decodeProtectedHeader(t), claims: decodeJwt(t) }) as boolean, errors: validate.errors });
 });
@@ -141,7 +149,7 @@ describe('a granted request', () => {
   });
 
   it('the SDK verifier accepts what the real IdP issued (the two sides cannot drift apart unnoticed)', async () => {
-    const { createServiceTokenVerifier } = await import(path.join(KUP, 'sdk/src/service-auth/index.ts').replace(/\\/g, '/').replace(/^([A-Za-z]):/, 'file:///$1:'));
+    const { createServiceTokenVerifier } = await import('../src/sdk/service-auth/index.js');
     const verifier = createServiceTokenVerifier({ issuer: h.issuer, audience: RES, jwksUri: `${h.base}/jwks` });
     const r = await ask('svc-alpha', RES, 'svcdemo:items.read');
     const principal = await verifier.verify(r.body.access_token);
@@ -240,7 +248,7 @@ describe('refusals: a client can never obtain what it was not granted', () => {
   });
 
   it('removing a grant stops NEW tokens at once; a token already issued keeps working until it expires (the documented window)', async () => {
-    const { createServiceTokenVerifier } = await import(path.join(KUP, 'sdk/src/service-auth/index.ts').replace(/\\/g, '/').replace(/^([A-Za-z]):/, 'file:///$1:'));
+    const { createServiceTokenVerifier } = await import('../src/sdk/service-auth/index.js');
     const issued = await ask('svc-narrow', RES, 'svcdemo:items.read');
     assert.equal(issued.status, 200);
     await pool.query("DELETE FROM idp_service_grants WHERE client_id = 'svc-narrow'");

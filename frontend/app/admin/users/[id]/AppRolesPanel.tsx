@@ -113,8 +113,7 @@ export default function AppRolesPanel({ email }: { email: string }) {
               </p>
             ) : person.kind === "refused" ? (
               <p className="sub" style={{ margin: 0 }}>
-                Application roles cannot be granted to this account. The platform administrator is never given an application
-                role, so there is nothing to set here.
+                Application roles cannot be granted to this account.
               </p>
             ) : (
               (() => {

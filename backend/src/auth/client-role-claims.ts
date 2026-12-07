@@ -32,23 +32,70 @@ const DEFAULT_GMS_ROLE = 'guest';
 const DEFAULT_EDAMS_ROLE = 'EMPLOYEE';
 
 /**
- * Resolve GMS staff role(s) for one identity: explicit per-user grant first,
- * then AD group mapping, then the `guest` default.
+ * Where a person's resolved GMS roles came from. GMS needs this, not only the roles: a `grant` is SSO's explicit, per-person decision;
+ * a `mapping` is a role given by a directory group (SSO's Access page writes one for the person's own group); `default` means SSO has no
+ * opinion beyond the `guest` fallback, so GMS must keep the person's own roles and never let the fallback replace them.
  */
-export async function resolveGmsRoles(email: string, groups: string[]): Promise<string[]> {
-  const granted = await getGrantedRoles(email, 'gms');
-  if (granted.length > 0) return granted;
-  return resolveGmsRolesFromGroups(groups);
+export type GmsRoleSource = 'grant' | 'mapping' | 'default';
+
+export interface DetailedGmsRoles {
+  roles: string[];
+  source: GmsRoleSource;
 }
 
-/** Map IdP group DNs to GMS staff role names via SSO-owned mappings. */
-export async function resolveGmsRolesFromGroups(groups: string[]): Promise<string[]> {
-  if (groups.length === 0) return [DEFAULT_GMS_ROLE];
+/** Role names mapped from the given IdP groups (empty when none match). */
+async function mappedGmsRoles(groups: string[]): Promise<string[]> {
+  if (groups.length === 0) return [];
   const { rows } = await pool.query<{ role_name: string }>(
     'SELECT DISTINCT role_name FROM idp_gms_role_mappings WHERE group_dn = ANY($1) ORDER BY role_name ASC',
     [groups],
   );
-  const roles = rows.map((row) => row.role_name);
+  return rows.map((row) => row.role_name);
+}
+
+/**
+ * THE rule for a person's GMS roles, and the only place it is written: explicit per-user grant first, then AD group mapping, then the
+ * `guest` default. Everything that needs "the roles SSO gives this person for GMS" (the OIDC claim, the bridge, the internal roles
+ * endpoint GMS reads at refresh and native sign-in) goes through here, so they cannot disagree.
+ */
+export async function resolveGmsRolesDetailed(email: string, groups: string[]): Promise<DetailedGmsRoles> {
+  const granted = await getGrantedRoles(email, 'gms');
+  if (granted.length > 0) return { roles: granted, source: 'grant' };
+  const mapped = await mappedGmsRoles(groups);
+  if (mapped.length > 0) return { roles: mapped, source: 'mapping' };
+  return { roles: [DEFAULT_GMS_ROLE], source: 'default' };
+}
+
+/**
+ * Resolve GMS staff role(s) for one identity: explicit per-user grant first,
+ * then AD group mapping, then the `guest` default.
+ */
+export async function resolveGmsRoles(email: string, groups: string[]): Promise<string[]> {
+  return (await resolveGmsRolesDetailed(email, groups)).roles;
+}
+
+/**
+ * The same resolution for a person identified only by email, as GMS asks for it: the groups are the ones SSO puts in that person's
+ * sign-in token (`idp_user_groups` of the `idp_users` row matched on lower(btrim(email)), exactly what auth/local-users.ts loads).
+ * Never throws for an unknown or inactive account. A person SSO has no account and no grant for answers `{ roles: [], source: 'default' }`
+ * (no opinion at all, as opposed to the bridge's `guest` fallback for a known account with no mapped group).
+ */
+export async function resolveGmsRolesDetailedByEmail(email: string): Promise<DetailedGmsRoles> {
+  const normalized = email.trim().toLowerCase();
+  const { rows: users } = await pool.query<{ id: string }>('SELECT id FROM idp_users WHERE lower(btrim(email)) = $1 LIMIT 1', [normalized]);
+  let groups: string[] = [];
+  if (users[0]) {
+    const { rows } = await pool.query<{ group_dn: string }>('SELECT group_dn FROM idp_user_groups WHERE user_id = $1', [users[0].id]);
+    groups = rows.map((r) => r.group_dn);
+  }
+  const detailed = await resolveGmsRolesDetailed(normalized, groups);
+  if (!users[0] && detailed.source === 'default') return { roles: [], source: 'default' };
+  return detailed;
+}
+
+/** Map IdP group DNs to GMS staff role names via SSO-owned mappings. */
+export async function resolveGmsRolesFromGroups(groups: string[]): Promise<string[]> {
+  const roles = await mappedGmsRoles(groups);
   return roles.length ? roles : [DEFAULT_GMS_ROLE];
 }
 

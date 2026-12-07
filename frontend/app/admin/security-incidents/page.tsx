@@ -57,7 +57,7 @@ export default function SecurityIncidentsPage() {
       return (
         <>
           <div className="admin-page-header"><div><h1>Security incidents</h1></div></div>
-          <div className="admin-card" role="note"><p className="admin-hint" style={{ margin: 0 }}>This page is the owner&apos;s alone.</p></div>
+          <div className="admin-card" role="note"><p className="admin-hint" style={{ margin: 0 }}>You do not have access to this page.</p></div>
         </>
       );
     }

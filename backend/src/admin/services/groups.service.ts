@@ -26,9 +26,10 @@ export interface GroupWithMemberCount {
 }
 
 /** DN → member count, for every group that has at least one member. */
-export async function groupMemberCounts(): Promise<Map<string, number>> {
+export async function groupMemberCounts(viewerIsPlatformAdmin = false): Promise<Map<string, number>> {
   const { rows } = await pool.query<{ group_dn: string; count: string }>(
-    'SELECT g.group_dn, COUNT(*) AS count FROM idp_user_groups g JOIN idp_users u ON u.id = g.user_id WHERE NOT u.is_platform_admin GROUP BY g.group_dn',
+    'SELECT g.group_dn, COUNT(*) AS count FROM idp_user_groups g JOIN idp_users u ON u.id = g.user_id WHERE ($1::boolean OR NOT u.is_platform_admin) GROUP BY g.group_dn',
+    [viewerIsPlatformAdmin],
   );
   return new Map(rows.map((r) => [r.group_dn, Number(r.count)]));
 }
@@ -37,7 +38,7 @@ export async function groupMemberCounts(): Promise<Map<string, number>> {
  * Decorate a list of group DNs with their member counts. Groups with no members
  * are absent from the aggregate above, so they get 0 rather than being dropped.
  */
-export async function withMemberCounts(dns: string[]): Promise<GroupWithMemberCount[]> {
-  const counts = await groupMemberCounts();
+export async function withMemberCounts(dns: string[], viewerIsPlatformAdmin = false): Promise<GroupWithMemberCount[]> {
+  const counts = await groupMemberCounts(viewerIsPlatformAdmin);
   return dns.map((dn) => ({ dn, memberCount: counts.get(dn) ?? 0 }));
 }

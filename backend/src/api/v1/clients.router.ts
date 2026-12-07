@@ -18,7 +18,7 @@
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { requireAdminJson } from '../../admin/requireAdmin.js';
 import { writeAudit } from '../../admin/audit.js';
-import { isPlatformAdminSession } from '../../auth/platform-admin.js';
+import { actorForViewer, isPlatformAdminSession } from '../../auth/platform-admin.js';
 import { usersEntitledToClient } from '../../admin/access.js';
 import { IDP_CONFIG } from '../../config.js';
 import type { PortalSession } from '../../portal/session.js';
@@ -49,9 +49,10 @@ export function clientsRouter(): Router {
     try {
       const session = (req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
       res.set('cache-control', 'no-store');
+      const canEdit = await isPlatformAdminSession(session);
       sendOk(res, {
-        clients: await listClientDetails(entitled),
-        viewerIsPlatformAdmin: await isPlatformAdminSession(session),
+        clients: (await listClientDetails(entitled)).map((c) => ({ ...c, updatedBy: actorForViewer(c.updatedBy, canEdit) ?? '' })),
+        canEdit,
         protectedClients: [...PROTECTED],
         csrf: issueAdminCsrf(res),
       });
@@ -77,7 +78,9 @@ export function clientsRouter(): Router {
         return;
       }
       res.set('cache-control', 'no-store');
-      sendOk(res, { client, csrf: issueAdminCsrf(res) });
+      const session = (req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
+      const canEdit = await isPlatformAdminSession(session);
+      sendOk(res, { client: { ...client, updatedBy: actorForViewer(client.updatedBy, canEdit) ?? '' }, csrf: issueAdminCsrf(res) });
     } catch (err) {
       next(err);
     }
@@ -86,7 +89,7 @@ export function clientsRouter(): Router {
   async function gate(req: Request, res: Response): Promise<{ clientId: string; session: PortalSession; actor: string } | null> {
     const session = (req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
     if (!(await isPlatformAdminSession(session))) {
-      sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Only the platform administrator can change an application’s sign-in settings: they decide who receives a sign-in.');
+      sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
       return null;
     }
     if (!validateAdminApiCsrf(req)) {
@@ -100,8 +103,9 @@ export function clientsRouter(): Router {
     sendError(res, 409, 'ERR-CLIENT-PROTECTED', `The portal client cannot be ${what} from the console: the console itself signs in through it and a mistake would lock every administrator out. Use "Restore configured addresses" if it needs repairing.`);
 
   async function respondWithClient(res: Response, clientId: string, status = 200, extra: Record<string, unknown> = {}) {
+    // Only reached after the gate, so the viewer is the one account allowed to change an application.
     const client = await getClientDetails(clientId, entitled);
-    sendOk(res, { client, csrf: issueAdminCsrf(res), ...extra }, status);
+    sendOk(res, { client: client && { ...client, updatedBy: actorForViewer(client.updatedBy, true) ?? '' }, csrf: issueAdminCsrf(res), ...extra }, status);
   }
 
   router.put('/:clientId/uris', requireOwnerAuthorisation('client.uris.update', (req) => String(req.params.clientId)), async (req: Request, res: Response, next: NextFunction) => {

@@ -47,8 +47,6 @@
     "client:uris": "tsx scripts/update-client-redirect-uris.ts",
     "client:uris:mirror": "node scripts/run-with-env.cjs mirror tsx scripts/update-client-redirect-uris.ts",
     "client:uris:prod": "node scripts/run-with-env.cjs production tsx scripts/update-client-redirect-uris.ts",
-    "sdk:check": "node ../../kup/tools/sdk-sync.mjs --check src/sdk",
-    "sdk:sync": "node ../../kup/tools/sdk-sync.mjs --sync .",
     "test:provider": "tsx --test \"tests-provider/*.test.ts\""
   },
   "dependencies": {
@@ -57,7 +55,7 @@
     "express": "^5.0.1",
     "express-rate-limit": "^8.6.0",
     "helmet": "^8.3.0",
-    "http-proxy-middleware": "^4.2.0",
+    "http-proxy-middleware": "^4.2.2",
     "ioredis": "^5.11.1",
     "jose": "^5.9.2",
     "ldapts": "^7.2.0",
@@ -78,6 +76,7 @@
     "@types/oidc-provider": "^8.8.1",
     "@types/pg": "^8.11.6",
     "@types/swagger-ui-express": "^4.1.8",
+    "ajv": "^8.20.0",
     "jest": "^30.4.2",
     "nodemon": "^3.1.14",
     "playwright": "^1.61.1",

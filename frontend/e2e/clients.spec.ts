@@ -44,7 +44,8 @@ test.describe('Applications', () => {
     for (const label of ['Edit addresses', 'Rotate secret', 'Switch off', 'Restore configured addresses']) {
       await expect(page.getByRole('button', { name: label })).toHaveCount(0);
     }
-    await expect(page.getByText(/belong to the platform administrator/)).toBeVisible();
+    // The page does not explain who the buttons belong to: there are simply none for this administrator.
+    await expect(page.getByText(/platform[ -]?admin/i)).toHaveCount(0);
     const csrf = await adminCsrf(page);
     const uris = await page.request.put('/api/v1/admin/clients/edams/uris', { data: { redirectUris: ['https://x.example/cb'], csrf } });
     expect(uris.status()).toBe(403);

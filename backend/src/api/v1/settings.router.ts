@@ -13,7 +13,7 @@
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { requireAdminJson } from '../../admin/requireAdmin.js';
 import { writeAudit } from '../../admin/audit.js';
-import { isPlatformAdminSession } from '../../auth/platform-admin.js';
+import { actorForViewer, isPlatformAdminSession } from '../../auth/platform-admin.js';
 import type { PortalSession } from '../../portal/session.js';
 import { SETTING_GROUPS, readableInk, settingDef, type SettingDef } from '../../settings/registry.js';
 import { getBool, getNumber, getString, listSettingStates, resetSetting, setSetting } from '../../settings/store.js';
@@ -25,10 +25,6 @@ import { sendError, sendOk } from './platform.router.js';
 const requireAdmin = requireAdminJson(sendError);
 
 /** How an `updated_by` value is shown: the platform administrator stays anonymous. */
-function actorLabel(updatedBy: string | null): string | null {
-  if (!updatedBy) return null;
-  return updatedBy === 'platform' ? 'Platform administrator' : updatedBy;
-}
 
 function describeDef(def: SettingDef) {
   return {
@@ -41,7 +37,6 @@ function describeDef(def: SettingDef) {
     unit: def.unit ?? null,
     maxLength: def.maxLength ?? null,
     multiline: Boolean(def.multiline),
-    editableBy: def.editableBy,
     applies: def.applies,
     // The `apps` type offers the launcher's applications, by the name an administrator knows them under.
     choices: def.type === 'apps' ? APP_REGISTRY.map((a) => ({ id: a.rp, label: a.label })) : null,
@@ -60,7 +55,6 @@ export function settingsAdminRouter(): Router {
       const states = listSettingStates();
       res.set('cache-control', 'no-store');
       sendOk(res, {
-        viewerIsPlatformAdmin,
         groups: SETTING_GROUPS.map((g) => ({
           ...g,
           settings: states
@@ -71,7 +65,7 @@ export function settingsAdminRouter(): Router {
               defaultValue: s.defaultValue,
               source: s.source,
               updatedAt: s.updatedAt,
-              updatedBy: actorLabel(s.updatedBy),
+              updatedBy: actorForViewer(s.updatedBy, viewerIsPlatformAdmin),
               canEdit: s.def.editableBy === 'admin' || viewerIsPlatformAdmin,
             })),
         })),
@@ -92,7 +86,7 @@ export function settingsAdminRouter(): Router {
     const session = (req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
     const isPlatform = await isPlatformAdminSession(session);
     if (def.editableBy === 'platform' && !isPlatform) {
-      sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', `"${def.label}" can only be changed by the platform administrator.`);
+      sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
       return null;
     }
     if (!validateAdminApiCsrf(req)) {

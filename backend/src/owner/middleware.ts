@@ -4,7 +4,7 @@
  * What it enforces, on the server, per request:
  *   1. when OWNER_VERIFICATION_REQUIRED is false (development, tests) it does nothing, so development stays unrestricted;
  *   2. the session must be the platform administrator's (isPlatformAdminSession). As middleware it LEAVES a non-owner to the route's own check, which
- *      answers exactly what it always did (403 ERR-PLATFORM-ADMIN-ONLY, with that route's own words); the inline form answers that 403 itself;
+ *      answers exactly what it always did (the ordinary 403 ERR-FORBIDDEN, which never names who may); the inline form answers that 403 itself;
  *   3. the owner must be enrolled and the store readable, else OWNER_NOT_ENROLLED / OWNER_STORE_UNREADABLE: REFUSED, never allowed;
  *   4. the header `X-Owner-Authorisation` must carry a ticket issued by the sequence for THIS operation (and this target), to THIS session, for this
  *      account, not expired, not used (verifyAndReserveTicket). It is reserved atomically; when the request ends it is spent, or released if the request
@@ -78,7 +78,7 @@ export async function authoriseOwnerOperation(
     emitSecurityEvent({ kind: 'owner_op_denied', severity: 'warning', actor, operation: op.key, detail: { reason: 'not_platform_admin' } });
     await ownerAudit('operation_denied', 'denied', { operation: op.key, sessionHash: resolved.sessionHash, detail: { reason: 'not_platform_admin' } });
     if (opts.leaveNonOwner) return true;
-    sendOwnerError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Only the platform administrator can do this.');
+    sendOwnerError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
     return false;
   }
 

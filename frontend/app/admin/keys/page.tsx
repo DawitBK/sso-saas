@@ -32,7 +32,7 @@ export default function KeysPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<KeysData | null>(null);
-  // 403: this page is the platform administrator's alone.
+  // 403: this page is not for this account.
   const [restricted, setRestricted] = useState(false);
   // /jwks is same-origin now (next.config.ts rewrites it to the backend) — no
   // backend field for this, it's a well-known static path, computed here.
@@ -165,9 +165,7 @@ export default function KeysPage() {
         </div>
         <div className="admin-card" role="note">
           <p className="admin-hint" style={{ margin: 0 }}>
-            Signing keys are visible and managed by the platform administrator only. Rotating or
-            withdrawing a key can sign every user out of every system, so this page sits above the IdP
-            administrator group.
+            You do not have access to this page.
           </p>
         </div>
       </>
@@ -195,7 +193,7 @@ export default function KeysPage() {
       {!data.canManage && (
         <div className="admin-card" style={{ marginBottom: '18px' }} role="note">
           <p className="admin-hint" style={{ margin: 0 }}>
-            Rotating or withdrawing a signing key is reserved to the platform administrator.
+            Rotating or withdrawing a signing key can sign every user out of every system.
           </p>
         </div>
       )}

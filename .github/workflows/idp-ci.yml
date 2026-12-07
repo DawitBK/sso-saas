@@ -46,7 +46,12 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run db:migrate
+      # The suites read the registered OIDC clients (the client list, the sign-in flows); without this step they fail on an empty table.
+      - name: Register the seeded OIDC clients
+        run: npx tsx -e "import('./src/oidc/clients.ts').then((m) => m.seedClients()).then(() => process.exit(0))"
       - run: npm test
+      # The real token endpoint, real tokens and real keys on scratch databases (machine identity, identity events, per-application two-factor, the app_roles claim).
+      - run: npm run test:provider
       - run: npm run build
       - name: Build container image
         working-directory: .

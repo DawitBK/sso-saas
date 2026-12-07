@@ -10,7 +10,7 @@ import { OwnerVerificationProvider } from '@shared/owner/OwnerVerificationProvid
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const [adminEmail, setAdminEmail] = useState('');
-  const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
+  const [fullAccess, setFullAccess] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const pathname = usePathname();
   const { productName } = useBranding();
@@ -20,7 +20,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       .then((res) => res.json())
       .then((json) => {
         setAdminEmail(json?.data?.user?.email ?? '');
-        setIsPlatformAdmin(Boolean(json?.data?.user?.isPlatformAdmin));
+        setFullAccess(Boolean(json?.data?.user?.fullAccess));
       })
       .catch(() => {});
   }, []);
@@ -71,7 +71,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </header>
       <div className="admin-shell">
         <div className="admin-sidebar-desktop-wrap">
-          <AdminSidebar isPlatformAdmin={isPlatformAdmin} />
+          <AdminSidebar fullAccess={fullAccess} />
         </div>
         <div
           className={`admin-mobile-overlay ${mobileNavOpen ? 'open' : ''}`}
@@ -87,10 +87,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           }}
         />
         <div className={`admin-sidebar-mobile-wrap ${mobileNavOpen ? 'open' : ''}`} role="dialog" aria-modal="true">
-          <AdminSidebar isPlatformAdmin={isPlatformAdmin} />
+          <AdminSidebar fullAccess={fullAccess} />
         </div>
         <main className="admin-main">
-          <LicenseBanner isPlatformAdmin={isPlatformAdmin} />
+          <LicenseBanner fullAccess={fullAccess} />
           {children}
         </main>
       </div>

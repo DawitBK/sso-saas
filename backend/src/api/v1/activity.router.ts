@@ -10,7 +10,8 @@
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { requireAdminJson } from '../../admin/requireAdmin.js';
-import { listAudit, writeAudit } from '../../admin/audit.js';
+import { listAudit, presentAuditRows, writeAudit } from '../../admin/audit.js';
+import { isPlatformAdminSession } from '../../auth/platform-admin.js';
 import { buildLoginFilter } from '../../admin/services/login-filters.js';
 import { csvRow, sendCsv } from '../../http/csv.js';
 import { pool } from '../../db/pool.js';
@@ -34,12 +35,13 @@ export function activityRouter(): Router {
         from: parseIsoDate(req.query.from),
         to: parseIsoDate(req.query.to),
       };
-      const rows = await listAudit(filter, MAX_EXPORT_ROWS + 1, 0);
+      const viewerIsPlatformAdmin = await isPlatformAdminSession(session);
+      const rows = presentAuditRows(await listAudit(filter, MAX_EXPORT_ROWS + 1, 0, viewerIsPlatformAdmin), viewerIsPlatformAdmin);
       const truncated = rows.length > MAX_EXPORT_ROWS;
       const out = rows.slice(0, MAX_EXPORT_ROWS);
       const lines = [
         csvRow(['sequence', 'when', 'actor', 'action', 'target', 'detail', 'address']),
-        ...out.map((r) => csvRow([r.sequence_number, new Date(r.created_at).toISOString(), r.actor_email, r.action, r.target, JSON.stringify(r.detail ?? {}), r.ip])),
+        ...out.map((r) => csvRow([r.sequence_number, new Date(r.created_at).toISOString(), r.actor_label ?? r.actor_email, r.action, r.target, JSON.stringify(r.detail ?? {}), r.ip])),
       ];
       await writeAudit(req, session.email, 'audit.export', 'audit', { rows: out.length, truncated, filters: { ...filter, q: filter.q ? '(set)' : '', actor: filter.actor ? '(set)' : '' } });
       sendCsv(res, `audit-${new Date().toISOString().slice(0, 10)}.csv`, lines, { 'x-export-rows': String(out.length), 'x-export-truncated': String(truncated) });

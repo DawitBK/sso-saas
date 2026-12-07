@@ -53,7 +53,7 @@ export function adminMutationsRouter(provider: Provider): Router {
     try {
       const session = (req as any).adminSession as PortalSession;
       if (!(await isPlatformAdminSession(session))) {
-        sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Only the platform administrator can acknowledge a break in the audit chain.');
+        sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
         return;
       }
       if (!validateAdminApiCsrf(req)) {
@@ -236,7 +236,7 @@ export function adminMutationsRouter(provider: Provider): Router {
       const session = (req as any).adminSession as PortalSession;
 
       if (!(await isPlatformAdminSession(session))) {
-        sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Only the platform administrator can manage signing keys: it is reserved above the IdP administrator group.');
+        sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
         return;
       }
 
@@ -269,7 +269,7 @@ export function adminMutationsRouter(provider: Provider): Router {
       const session = (req as any).adminSession as PortalSession;
 
       if (!(await isPlatformAdminSession(session))) {
-        sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Only the platform administrator can manage signing keys: it is reserved above the IdP administrator group.');
+        sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
         return;
       }
 

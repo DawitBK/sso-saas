@@ -33,12 +33,38 @@ import { logger } from '../logging/logger.js';
  * at its `NEXT_PUBLIC_BASE_PATH=/gms` prefix — so the post-handoff redirect
  * must include that prefix or it 404s against the bare root.
  */
-function portalPathForRoles(roles: string[]): string {
-  const prefix = IDP_CONFIG.isProd ? '/gms' : '';
-  if (roles.some((r) => r === 'admin' || r === 'super_admin')) return `${prefix}/admin`;
-  if (roles.some((r) => r === 'reception' || r === 'super_reception')) return `${prefix}/reception`;
-  if (roles.some((r) => r === 'host' || r === 'super_host')) return `${prefix}/host`;
-  if (roles.includes('guest')) return `${prefix}/dashboard`;
+const GMS_ROLE_NAMES = new Set(['guest', 'host', 'super_host', 'reception', 'super_reception', 'admin', 'super_admin']);
+
+/**
+ * The distinct, known GMS roles in a list, normalised exactly as GMS's own frontend does (`normalizeRoles` in frontend/shared/lib/roles.ts:
+ * trim, lower-case, `receptionist` means `reception`, unknown names dropped, duplicates removed). The question "does this person have more
+ * than one role?" has to be asked of THIS list, or the gateway and the SPA's own sign-in screen would disagree about it.
+ */
+export function distinctGmsRoles(roles: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of roles) {
+    const r = String(raw ?? '').trim().toLowerCase();
+    const role = r === 'receptionist' ? 'reception' : r;
+    if (GMS_ROLE_NAMES.has(role)) out.add(role);
+  }
+  return [...out];
+}
+
+/** The role the SPA starts on when there is exactly one; `null` when the person must choose (the store's own rule, state/auth.store.ts). */
+export function initialSelectedRole(roles: string[]): string | null {
+  const distinct = distinctGmsRoles(roles);
+  return distinct.length === 1 ? distinct[0] : null;
+}
+
+export function portalPathForRoles(roles: string[], prefix: string = IDP_CONFIG.isProd ? '/gms' : ''): string {
+  const distinct = distinctGmsRoles(roles);
+  // More than one role: the person chooses, exactly as GMS's own sign-in does (app/(public)/login/page.tsx sends such a session to
+  // /select-role). Landing on the highest role's page instead silently picked a workspace for them.
+  if (distinct.length > 1) return `${prefix}/select-role`;
+  if (distinct.some((r) => r === 'admin' || r === 'super_admin')) return `${prefix}/admin`;
+  if (distinct.some((r) => r === 'reception' || r === 'super_reception')) return `${prefix}/reception`;
+  if (distinct.some((r) => r === 'host' || r === 'super_host')) return `${prefix}/host`;
+  if (distinct.includes('guest')) return `${prefix}/dashboard`;
   return prefix || '/';
 }
 
@@ -140,7 +166,7 @@ export function startGateway(): http.Server {
         userId: s.userId,
         roles: s.roles,
         officeId: s.officeId,
-        selectedRole: s.roles.length === 1 ? s.roles[0] : null,
+        selectedRole: initialSelectedRole(s.roles),
         requiresPasswordChange: false,
       },
       version: 0,

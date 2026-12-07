@@ -66,7 +66,7 @@ test.describe('Groups and DMS roles', () => {
     await expect(page.getByRole('heading', { name: 'DMS Roles', level: 1 })).toBeVisible();
     const body = (await (await page.request.get('/api/v1/admin/dms-roles')).json()).data as { roles: Array<{ name: string }>; error: string | null };
     if (body.error || body.roles.length === 0) {
-      await expect(page.getByRole('alert').or(page.getByText(/DMS has no roles/))).toBeVisible();
+      await expect(page.getByRole('alert').filter({ hasText: /DMS/ }).or(page.getByText(/DMS has no roles/))).toBeVisible();
       return;
     }
     await expect(page.getByText(new RegExp(`${body.roles.length} of ${body.roles.length}`))).toBeVisible();

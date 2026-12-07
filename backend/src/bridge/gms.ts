@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 import { IDP_CONFIG } from '../config.js';
 import { pool as idpPool } from '../db/pool.js';
-import { resolveGmsRoles } from '../auth/client-role-claims.js';
+import { resolveGmsRolesDetailed } from '../auth/client-role-claims.js';
 import { createInternalApiClient } from '../infrastructure/internalApiClient.js';
 
 export interface BridgeIdentity {
@@ -81,8 +81,8 @@ async function resolveOfficeId(email: string): Promise<number | null> {
 /** Ask GMS to provision or resolve the user and mint its own session. */
 export async function mintGmsSession(identity: BridgeIdentity, requestId?: string): Promise<GmsSession> {
   const email = identity.email.toLowerCase();
-  const [initialRoles, initialOfficeId] = await Promise.all([
-    resolveGmsRoles(email, identity.groups),
+  const [resolved, initialOfficeId] = await Promise.all([
+    resolveGmsRolesDetailed(email, identity.groups),
     resolveOfficeId(email),
   ]);
 
@@ -90,7 +90,9 @@ export async function mintGmsSession(identity: BridgeIdentity, requestId?: strin
     email,
     givenName: identity.givenName,
     familyName: identity.familyName,
-    initialRoles,
+    initialRoles: resolved.roles,
+    // Where those roles came from (grant | mapping | default), so GMS can apply the same composition rule here as at refresh.
+    initialRolesSource: resolved.source,
     initialOfficeId,
   }, requestId);
 }

@@ -92,7 +92,11 @@ describe('GET /admin/settings', () => {
     expect(r.status).toBe(200);
     expect(r.json.data.groups.map((g: any) => g.id)).toEqual(['branding', 'portal', 'passwords', 'lockout', 'mfa', 'sessions', 'retention']);
     expect(typeof r.json.data.csrf).toBe('string');
-    expect(find(r.json, 'password.minLength')).toMatchObject({ type: 'int', min: 8, max: 64, defaultValue: 8, editableBy: 'platform' });
+    expect(find(r.json, 'password.minLength')).toMatchObject({ type: 'int', min: 8, max: 64, defaultValue: 8 });
+    // Who may edit is only said as "can you": the reply never carries the name of a tier above the viewer.
+    expect(find(r.json, 'password.minLength').editableBy).toBeUndefined();
+    expect(r.json.data.viewerIsPlatformAdmin).toBeUndefined();
+    expect(JSON.stringify(r.json)).not.toMatch(/platform/i);
     expect(find(r.json, 'portal.hiddenApps').choices).toEqual(APP_REGISTRY.map((a) => ({ id: a.rp, label: a.label })));
   });
 
@@ -100,11 +104,9 @@ describe('GET /admin/settings', () => {
     const asAdmin = await call('GET', '/admin/settings');
     expect(find(asAdmin.json, 'password.minLength').canEdit).toBe(false);
     expect(find(asAdmin.json, 'branding.productName').canEdit).toBe(true);
-    expect(asAdmin.json.data.viewerIsPlatformAdmin).toBe(false);
     state.platform = true;
     const asPlatform = await call('GET', '/admin/settings');
     expect(find(asPlatform.json, 'password.minLength').canEdit).toBe(true);
-    expect(asPlatform.json.data.viewerIsPlatformAdmin).toBe(true);
   });
 });
 
@@ -112,7 +114,7 @@ describe('PUT /admin/settings/:key', () => {
   it('an IdP administrator is refused a platform-only setting, and nothing changes or is audited', async () => {
     const r = await call('PUT', '/admin/settings/password.minLength', { value: 12 });
     expect(r.status).toBe(403);
-    expect(r.json.error.code).toBe('ERR-PLATFORM-ADMIN-ONLY');
+    expect(r.json.error.code).toBe('ERR-FORBIDDEN');
     expect(newPasswordProblem('abcdefghij1!')).toBeNull();
     expect(mockAudit).not.toHaveBeenCalled();
   });

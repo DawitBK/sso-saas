@@ -17,5 +17,10 @@ const result = spawnSync(process.execPath, [nextBin, 'build'], {
   env: process.env,
 });
 const status = typeof result.status === 'number' ? result.status : 1;
-if (status === 0) writeFingerprint('.env.mirror');
+if (status === 0) {
+  // The same refusal as `npm run build`: nothing a browser downloads may name the platform administrator.
+  const scan = spawnSync(process.execPath, [require('path').join(__dirname, 'check-bundle-wording.cjs')], { stdio: 'inherit', cwd: appDir });
+  if (scan.status !== 0) process.exit(scan.status || 1);
+  writeFingerprint('.env.mirror');
+}
 process.exit(status);

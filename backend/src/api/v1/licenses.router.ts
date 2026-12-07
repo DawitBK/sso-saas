@@ -17,7 +17,11 @@
  */
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { getPortalSessionFromRequest, requireAdminJson } from '../../admin/requireAdmin.js';
-import { isPlatformAdminSession } from '../../auth/platform-admin.js';
+import { actorForViewer, isPlatformAdminSession } from '../../auth/platform-admin.js';
+
+/** These routes are one account's alone, so the stored name of that account reads as itself here: the server says it and the screen prints what it is given. */
+const labelled = <T extends { actor: string }>(events: T[]): T[] => events.map((e) => ({ ...e, actor: actorForViewer(e.actor, true) ?? e.actor }));
+const labelLicense = <T extends { updatedBy: string }>(l: T): T => ({ ...l, updatedBy: actorForViewer(l.updatedBy, true) ?? l.updatedBy });
 import { IDP_CONFIG } from '../../config.js';
 import { createLimiter } from '../../infrastructure/rateLimiter.js';
 import type { PortalSession } from '../../portal/session.js';
@@ -97,7 +101,7 @@ export function licensesPublicRouter(): Router {
       }
       // SSO's own licence is the platform administrator's to see (owner decision 2026-10-19): an IdP administrator gets no licence information.
       if (!(await isPlatformAdminSession(session))) {
-        sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Licences are visible to the platform administrator only.');
+        sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
         return;
       }
       res.set('cache-control', 'no-store');
@@ -120,7 +124,7 @@ export function licensesAdminRouter(): Router {
     const session = (req as Request & { adminSession?: PortalSession }).adminSession as PortalSession;
     const isPlatform = await isPlatformAdminSession(session);
     if (!isPlatform) {
-      sendError(res, 403, 'ERR-PLATFORM-ADMIN-ONLY', 'Licences are managed by the platform administrator only.');
+      sendError(res, 403, 'ERR-FORBIDDEN', 'You do not have permission to do that.');
       return null;
     }
     if (mutating && !validateAdminApiCsrf(req)) {
@@ -151,9 +155,9 @@ export function licensesAdminRouter(): Router {
             system,
             label: SYSTEM_LABELS[system],
             modules: MODULE_CATALOG[system],
-            license,
+            license: license && labelLicense(license),
             computed: computeLicenseState(license, now),
-            events: await listEvents(system, 20),
+            events: labelled(await listEvents(system, 20)),
           };
         }),
       );
@@ -169,7 +173,7 @@ export function licensesAdminRouter(): Router {
       if (!(await gate(req, res, false))) return;
       const limit = Number(req.query.limit);
       res.set('cache-control', 'no-store');
-      sendOk(res, { events: await listEvents(req.params.system as LicenseSystem, Number.isFinite(limit) && limit > 0 ? limit : 50) });
+      sendOk(res, { events: labelled(await listEvents(req.params.system as LicenseSystem, Number.isFinite(limit) && limit > 0 ? limit : 50)) });
     } catch (err) {
       next(err);
     }
@@ -180,7 +184,7 @@ export function licensesAdminRouter(): Router {
       const g = await gate(req, res, true);
       if (!g) return;
       const { license, action } = await saveLicense(req, g.actor, req.params.system as LicenseSystem, req.body);
-      sendOk(res, { license, action, computed: computeLicenseState(license, Date.now()), csrf: issueAdminCsrf(res) }, action === 'create' ? 201 : 200);
+      sendOk(res, { license: labelLicense(license), action, computed: computeLicenseState(license, Date.now()), csrf: issueAdminCsrf(res) }, action === 'create' ? 201 : 200);
     } catch (err) {
       if (!answerLicenseError(res, err)) next(err);
     }
@@ -191,7 +195,7 @@ export function licensesAdminRouter(): Router {
       const g = await gate(req, res, true);
       if (!g) return;
       const license = await extendLicense(req, g.actor, req.params.system as LicenseSystem, req.body);
-      sendOk(res, { license, computed: computeLicenseState(license, Date.now()), csrf: issueAdminCsrf(res) });
+      sendOk(res, { license: labelLicense(license), computed: computeLicenseState(license, Date.now()), csrf: issueAdminCsrf(res) });
     } catch (err) {
       if (!answerLicenseError(res, err)) next(err);
     }

@@ -119,7 +119,7 @@ export default function OwnerVerificationPage() {
         <>
           <div className="admin-page-header"><div><h1>Owner verification</h1></div></div>
           <div className="admin-card" role="note">
-            <p className="admin-hint" style={{ margin: 0 }}>This page is for the platform administrator (the owner) only.</p>
+            <p className="admin-hint" style={{ margin: 0 }}>You do not have access to this page.</p>
           </div>
         </>
       );
