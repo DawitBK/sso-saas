@@ -102,8 +102,12 @@ try {
 
   const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
   const now = Date.now();
+  // Only dump files (<database>_<mode>_<time>.dump). The folder also holds the destructive-operation guard's logs and anything an operator
+  // parked there, and a retention rule must never delete what it did not write (changed 2026-12-09; it used to unlink every old file).
   for (const file of fs.readdirSync(backupDir)) {
+    if (!file.toLowerCase().endsWith('.dump')) continue;
     const fPath = path.join(backupDir, file);
+    if (!fs.statSync(fPath).isFile()) continue;
     if (now - fs.statSync(fPath).mtimeMs > RETENTION_MS) {
       fs.unlinkSync(fPath);
       console.log(`[PRUNE] ${file}`);

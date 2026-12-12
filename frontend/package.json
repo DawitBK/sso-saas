@@ -21,12 +21,14 @@
     "start:mirror:supervised": "node ../deploy/supervise.cjs --name sso-frontend --env NODE_ENV=mirror --env-file .env.mirror --health http://{HOST}:{PORT}/ -- node scripts/start-mirror.cjs",
     "stop:supervised": "node ../deploy/supervise.cjs --stop sso-frontend",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "check:next": "node scripts/check-next-pin.cjs",
+    "test:next-pin": "node --test scripts/check-next-pin.test.cjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.59.20",
     "lucide-react": "^0.468.0",
-    "next": "^16.4.6",
+    "next": "16.4.6",
     "qrcode": "1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

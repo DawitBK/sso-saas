@@ -449,3 +449,40 @@ To every other administrator the platform administrator does not exist: no scree
   Locked settings read "Read-only". No page text, comment-in-markup or API description shown to an ordinary administrator may use the words "platform administrator".
 - **Proof.** `backend/tests/platform-admin-visibility.test.ts` (the rule), the `*-api.test.ts` files (over HTTP) and `frontend/e2e/platform-admin-invisible.spec.ts` (every console page and the replies they are built from, in a real
   browser as an ordinary administrator). Do not add a "show platform administrator" switch, a label for it, or a count that includes its rows.
+
+## 20. 2026-12-09: the destructive-operation guard (scripts that delete, reset or overwrite)
+
+**Why.** GMS holds the platform's real data, but SSO's `idpprod` is the same class of risk (every account, role grant, key and audit row). An audit of every script in `SSO/backend` found three that could change real data with little more than a typed command: `db:seed:dev:prod` (read like a setup command, but it created the bootstrap administrators **or overwrote their passwords**), `scripts/cleanup-seed-data.ts` (read like tidying, but it deleted accounts with their sessions, sign-in history and role grants; its own check used a different variable from the other systems) and `scripts/one-time/retire-duplicate-account.cjs` (deletes in `idpprod` and in `gmsprod`, with no check that a backup existed). Migrations are additive (a test now fails if one drops, truncates or deletes). The same pattern, with the same variable names, is built in GMS, DMS and DCC.
+
+**What every guarded script does** (`SSO/backend/scripts/lib/destructive-guard.cjs`, written once):
+
+1. **Dry run is the default.** It prints the database, the host and the row count of every table that holds data, and changes nothing. `--execute` applies.
+2. **In production the variable must name the database.** Production-like means `NODE_ENV` production or mirror, or any database whose name contains `prod`. `--execute` is refused unless `I_UNDERSTAND_THIS_DESTROYS` equals the database name the run actually resolved (not the one you meant: `idp` does not satisfy `idpprod`). A script that touches two databases takes both, comma-separated (`idpprod,gmsprod`).
+3. **A verified backup must exist.** `--execute` in production is refused unless a dump of that database under 24 hours old is in the backup folder: `BACKUP_DIR`, default `B:\EXAMPLECORP-BACKUP` when it exists (the 18:00 task's `daily\<date>\sso\idpprod_production_*.dump` qualifies), else `SSO\backups`. "Verified" means more than 1 KB, the custom-format header `PGDMP`, and `pg_restore --list` reads it (set `PG_BIN_DIR` if the PostgreSQL `bin` folder is not on the PATH). Or pass `--dump-first`: the guard takes a dump itself into `BACKUP_DIR\guard\`, verifies it the same way, and refuses if it does not verify.
+4. **Before and after row counts.** Every table is counted before and after; the numbers go to `<script>_<database>_<time>.counts.log` next to the dump (one JSON line per phase) and the difference is printed at the end.
+5. **At a terminal in production you also type the database name** after the banner naming the database, host and row counts.
+
+**Renamed so the name says what it does** (the old names remain as stubs that only refuse and say where the operation went; an old runbook line fails loudly instead of acting):
+
+| Was | Now |
+|---|---|
+| `npm run db:seed:dev:prod` / `:mirror` | `npm run admin:set-bootstrap-passwords:prod` / `:mirror` (`scripts/set-bootstrap-admin-passwords.ts`) |
+| `scripts/cleanup-seed-data.ts` | `npm run data:delete-seed-accounts` (and `:mirror`, `:prod`; `scripts/delete-seed-accounts.ts`) |
+| `I_UNDERSTAND_THIS_DELETES` | `I_UNDERSTAND_THIS_DESTROYS` (the old variable no longer satisfies anything) |
+
+`db:seed:dev` is development only and now also refuses when `IDP_CONFIG.isProd`. `retire-duplicate-account.cjs` keeps its name and gained the guard.
+
+**Typical use on the server** (PowerShell, from `SSO\backend`):
+
+```powershell
+$env:I_UNDERSTAND_THIS_DESTROYS = "idpprod"
+npm run data:delete-seed-accounts:prod                          # dry run first: read the rows
+npm run data:delete-seed-accounts:prod -- --execute             # uses last night's verified dump, or:
+npm run data:delete-seed-accounts:prod -- --execute --dump-first
+```
+
+**Not behind the guard, on purpose** (each reviewed; the list is `EXEMPT` in `tests/destructive-guard.test.ts`, and adding a file there needs a reason): `db:backup` (its 30-day prune now deletes only `*.dump` files; it used to unlink every old file in the folder), the owner and platform-administrator tools (`seed-platform-admin`, `platform-vault`, `owner:*`: interactive and behind the vault or owner verification), the seeds that already refuse production (`db:seed:users`, `db:seed:qa-admin`, `db:ack:dev-audit`), `seed-collected-users` (additive in production with `--roles-only`), `license:keygen` (never overwrites a key), and the additive one-time imports.
+
+**Tests** (`tests/destructive-guard.test.ts`, `tests/helpers/guard-harness.cjs`): child processes against scratch databases named `*_prod_*` (so no `.env.production` is needed), 23 cases; 15 of them fail when `beginDestructive` is replaced by a stub that always allows (checked 2026-12-09). They also pin the inventory: a script that contains `DELETE FROM`, `TRUNCATE`, `DROP`, `unlinkSync` or `rmSync` and neither imports the guard nor is on the exemption list fails the suite.
+
+**Limit.** The guard stops a mistaken or half-awake command. It does not stop someone who deliberately sets the variable and passes `--dump-first`; that is what the owner-only tools and the backup are for. It covers `SSO/backend` scripts, not the runtime purge jobs inside the running service or `deploy\restore-from-backup.ps1` (which has its own dry-run-until-`-Execute` rule).
