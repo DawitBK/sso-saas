@@ -517,4 +517,4 @@ recovery codes only.
 email. They are written by database triggers in the same transaction as the change, so an event exists if and only if the
 change committed, whichever code path made it; ids appear in commit order, so a consumer that has read up to N has seen
 everything. Read it with the SDK consumer (`createConsumer` + `httpFeedFetcher`): it applies each event once, keeps its
-place, retries with back-off, and parks an event it cannot apply instead of blocking. Events are kept 400 days.
+place, retries with back-off, and parks an event it cannot apply instead of blocking. Events are kept 400 days. An event that carries personal data is served only to a token that also holds `<producer>:events.personal.read` (`idp:events.personal.read` here, reserved because the IdP writes none today; the Hub's `kup-hub:events.personal.read` is registered by migration 034 and granted to nobody until a service client is explicitly given it).

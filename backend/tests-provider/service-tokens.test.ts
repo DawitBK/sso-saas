@@ -176,6 +176,38 @@ describe('a granted request', () => {
     assert.equal(other.body.expires_in, 120);
     await pool.query("DELETE FROM idp_service_grants WHERE client_id = 'svc-alpha' AND resource_id = $1", [OTHER]);
   });
+
+  it('the personal master-data scope exists (migration 033): refused until granted, then issued next to the read scope', async () => {
+    const HUB = 'urn:examplecorp:resource:kup-hub';
+    const PERSONAL = 'kup-hub:master-data.personal.read';
+    const refused = await ask('svc-alpha', HUB, PERSONAL);
+    assert.equal(refused.body.error, 'invalid_scope');
+    // The grant table references the seeded scopes: this insert fails with a foreign-key error if migration 033 did not seed the scope.
+    await pool.query("INSERT INTO idp_service_grants (client_id, resource_id, scope) VALUES ('svc-alpha', $1, $2)", [HUB, PERSONAL]);
+    try {
+      const both = await token('svc-alpha', { resource: HUB, scope: `kup-hub:master-data.read ${PERSONAL}` });
+      assert.equal(both.status, 200, JSON.stringify(both.body));
+      assert.equal(decodeJwt(both.body.access_token).scope, `kup-hub:master-data.read ${PERSONAL}`);
+    } finally {
+      await pool.query("DELETE FROM idp_service_grants WHERE client_id = 'svc-alpha' AND resource_id = $1 AND scope = $2", [HUB, PERSONAL]);
+    }
+  });
+  it('the personal event-feed scope exists (migration 034): refused until granted, then issued next to the events scope', async () => {
+    const HUB = 'urn:examplecorp:resource:kup-hub';
+    // The name the SDK's eventFeedRouter checks: `${producer}:events.personal.read` with producer `kup-hub`.
+    const PERSONAL = 'kup-hub:events.personal.read';
+    const refused = await ask('svc-alpha', HUB, PERSONAL);
+    assert.equal(refused.body.error, 'invalid_scope');
+    // The grant table references the seeded scopes: this insert fails with a foreign-key error if migration 034 did not seed the scope.
+    await pool.query("INSERT INTO idp_service_grants (client_id, resource_id, scope) VALUES ('svc-alpha', $1, $2), ('svc-alpha', $1, 'kup-hub:events.read')", [HUB, PERSONAL]);
+    try {
+      const both = await token('svc-alpha', { resource: HUB, scope: `kup-hub:events.read ${PERSONAL}` });
+      assert.equal(both.status, 200, JSON.stringify(both.body));
+      assert.equal(decodeJwt(both.body.access_token).scope, `kup-hub:events.read ${PERSONAL}`);
+    } finally {
+      await pool.query("DELETE FROM idp_service_grants WHERE client_id = 'svc-alpha' AND resource_id = $1 AND scope IN ($2, 'kup-hub:events.read')", [HUB, PERSONAL]);
+    }
+  });
 });
 
 describe('refusals: a client can never obtain what it was not granted', () => {
