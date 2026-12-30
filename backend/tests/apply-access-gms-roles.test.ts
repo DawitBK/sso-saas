@@ -78,7 +78,7 @@ import { IDP_CONFIG } from '../src/config.js';
 import { applyAccess, getAccess } from '../src/admin/access.js';
 import { GmsInternalApiError } from '../src/admin/gms-internal-client.js';
 
-const EMAIL = 'melkamu@example.invalid';
+const EMAIL = 'pat@example.invalid';
 const USER_ID = 'user-1';
 const DN = 'CN=user:user-1,OU=Users,DC=examplecorp,DC=com';
 const ACTOR = 'admin@example.invalid';

@@ -33,7 +33,7 @@ describe('the data-quality report', () => {
     expect(kinds('user@x.c')).toContain('cannot-sign-in');
     expect(kinds('ok.person@examplecorp.com')).not.toContain('cannot-sign-in');
     // a dotless domain keeps its own, more helpful finding and is not reported twice
-    expect(kinds('habtamu.ayele@examplecorpcom')).toEqual(expect.arrayContaining(['no-domain-dot']));
-    expect(kinds('habtamu.ayele@examplecorpcom')).not.toContain('cannot-sign-in');
+    expect(kinds('first.last@samplecom')).toEqual(expect.arrayContaining(['no-domain-dot']));
+    expect(kinds('first.last@samplecom')).not.toContain('cannot-sign-in');
   });
 });

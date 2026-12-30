@@ -189,10 +189,10 @@ describe('GET /api/v1/internal/gms/users/:email/roles', () => {
   it('keeps `roles` as the explicit GRANTS only and adds `effective` with the bridge answer', async () => {
     world({
       grants: [],
-      users: { 'melkamu@example.invalid': { id: 'u1', groups: [GROUP_A] } },
+      users: { 'pat@example.invalid': { id: 'u1', groups: [GROUP_A] } },
       mappings: { [GROUP_A]: ['super_admin'] },
     });
-    const r = await get('melkamu@example.invalid');
+    const r = await get('pat@example.invalid');
     expect(r.status).toBe(200);
     expect(r.body.success).toBe(true);
     expect(r.body.data.roles).toEqual([]); // no explicit grant: unchanged meaning

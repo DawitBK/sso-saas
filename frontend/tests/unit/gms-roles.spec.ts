@@ -11,7 +11,7 @@ import {
 
 test.describe('what the GMS roles control ticks when it opens', () => {
   test('SSO super_admin (through a group) + GMS host: BOTH are ticked, so a first save cannot drop host', () => {
-    // The three accounts amanuel.negatu, israel.degefa and melkamu.alamerew.
+    // Accounts that hold an SSO group role and a GMS local role at once.
     const open = initialGmsSelection({ gmsRoles: ['super_admin'], gmsRoleSource: 'mapping', gmsLocalRoles: ['host'] });
     expect(open.sort()).toEqual(['host', 'super_admin']);
   });
