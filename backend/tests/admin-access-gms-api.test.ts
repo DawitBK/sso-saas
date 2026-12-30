@@ -55,7 +55,7 @@ jest.mock('../src/config.js', () => {
   return { ...actual, IDP_CONFIG: { ...actual.IDP_CONFIG, dmsInternalApiKey: '' } };
 });
 jest.mock('../src/db/pool.js', () => {
-  const USER = { id: 'user-1', email: 'melkamu@example.invalid', email_verified: true, given_name: 'Mel', family_name: 'Kamu', is_active: true, source: 'local', must_change_password: false, totp_enabled: false };
+  const USER = { id: 'user-1', email: 'pat@example.invalid', email_verified: true, given_name: 'Pat', family_name: 'Example', is_active: true, source: 'local', must_change_password: false, totp_enabled: false };
   const query = async (sql: string) => {
     if (/SELECT email FROM idp_users WHERE id/.test(sql)) return { rows: [{ email: USER.email }] };
     if (/FROM idp_users WHERE id = \$1/.test(sql)) return { rows: [USER] };

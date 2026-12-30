@@ -94,7 +94,7 @@ describe('who did it, as a viewer reads it', () => {
   });
 
   it('leaves every other name, and no name, as it is', () => {
-    expect(actorForViewer('melkamu@example.test', false)).toBe('melkamu@example.test');
+    expect(actorForViewer('pat@example.test', false)).toBe('pat@example.test');
     expect(actorForViewer(null, false)).toBeNull();
     expect(actorForViewer(undefined, true)).toBeNull();
     expect(actorForViewer('', false)).toBeNull();
