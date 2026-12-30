@@ -177,11 +177,11 @@ export function renderPrometheus(input: { platform: Record<string, number>; syst
   e.metric('sso_audit_chain_acknowledged_breaks', 'gauge', 'Breaks found by the last verification that a platform administrator has acknowledged.', chain ? [{ value: chain.acknowledgedBreaks }] : []);
   e.metric('sso_audit_chain_last_verified_timestamp_seconds', 'gauge', 'Unix time of the last audit-chain verification.', chain ? [{ value: ts(chain.checkedAt) }] : []);
 
-  e.metric('sso_http_requests_total', 'counter', 'Requests answered, by area and status class.', http.map((h) => ({ labels: { area: h.area, status: h.statusClass }, value: h.count })));
+  e.metric('sso_http_requests_total', 'counter', 'Requests answered, by route area and status class.', http.map((h) => ({ labels: { route: h.area, status_class: h.statusClass }, value: h.count })));
   e.histogram(
     'sso_http_request_duration_seconds',
-    'Time to answer a request, by area and status class.',
-    http.map((h) => ({ labels: { area: h.area, status: h.statusClass }, count: h.count, sum: h.sum, buckets: h.buckets })),
+    'Time to answer a request, by route area and status class.',
+    http.map((h) => ({ labels: { route: h.area, status_class: h.statusClass }, count: h.count, sum: h.sum, buckets: h.buckets })),
   );
 
   return e.toString();

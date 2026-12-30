@@ -90,7 +90,7 @@ The text carries the same facts as the System page: `sso_up`, `sso_build_info`, 
 `sso_readiness_status` / `sso_readiness_check{check,state}`, users and sessions, sign-ins in the last hour, `sso_job_*` (runs, failures, last success,
 overdue), `sso_password_checks*` (running, waiting, refused), `sso_notifications_*`, `sso_peer_up`, `sso_circuit_breaker_*`, `sso_db_pool_connections`,
 `sso_audit_chain_*` (valid, open breaks, acknowledged breaks, last verified) and `sso_http_requests_total` / `sso_http_request_duration_seconds`
-(labelled by a fixed set of areas and the status class only). No user data, no secrets. Scrape the backend's own port (7300; 9300 on the mirror):
+(labelled by `route`, which takes one of a fixed set of areas, and `status_class` only; the label names follow `kup/docs/standards/OBSERVABILITY.md`). No user data, no secrets. Scrape the backend's own port (7300; 9300 on the mirror):
 
 ```yaml
 - job_name: sso

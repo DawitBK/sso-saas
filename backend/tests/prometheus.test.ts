@@ -89,13 +89,13 @@ describe('renderPrometheus', () => {
 
   it('http histograms are cumulative and end with +Inf equal to the count', () => {
     const out = text();
-    const api = out.split('\n').filter((l) => l.startsWith('sso_http_request_duration_seconds_bucket{area="api",status="2xx"'));
+    const api = out.split('\n').filter((l) => l.startsWith('sso_http_request_duration_seconds_bucket{route="api",status_class="2xx"'));
     expect(api).toHaveLength(LATENCY_BUCKETS_SECONDS.length + 1);
     const counts = api.map((l) => Number(l.split(' ')[1]));
     expect([...counts].sort((a, b) => a - b)).toEqual(counts);
     expect(counts[counts.length - 1]).toBe(2);
-    expect(out).toContain('sso_http_request_duration_seconds_count{area="api",status="2xx"} 2');
-    expect(out).toContain('sso_http_requests_total{area="oidc",status="5xx"} 1');
+    expect(out).toContain('sso_http_request_duration_seconds_count{route="api",status_class="2xx"} 2');
+    expect(out).toContain('sso_http_requests_total{route="oidc",status_class="5xx"} 1');
   });
 
   it('escapes label values and refuses a metric declared twice', () => {
