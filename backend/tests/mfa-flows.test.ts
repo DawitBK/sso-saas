@@ -28,6 +28,7 @@ jest.mock('../src/db/pool.js', () => {
   const u = new URL(IDP_CONFIG.databaseUrl);
   u.pathname = '/idp_mfa_flows_scratch';
   const pool = new pg.Pool({ connectionString: u.toString(), max: 12 });
+  pool.on('error', () => undefined); // a dropped idle connection must not crash the suite (the scratch database is dropped with FORCE)
   return { pool, query: (...a: unknown[]) => pool.query(...a) };
 });
 jest.mock('../src/portal/session.js', () => ({

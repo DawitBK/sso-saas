@@ -129,6 +129,7 @@ beforeAll(async () => {
   await admin.connect();
   try { await admin.query(`CREATE DATABASE "${scratchName}"`); } finally { await admin.end(); }
   mockScratch.pool = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+  mockScratch.pool.on('error', () => undefined); // a dropped idle connection must not crash the suite (the scratch database is dropped with FORCE)
   const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql') && !f.endsWith('.down.sql')).sort();
   for (const f of files) await pool.query(fs.readFileSync(path.join(MIGRATIONS, f), 'utf8'));
 
