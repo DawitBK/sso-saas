@@ -1,7 +1,7 @@
 /**
  * identityQuality.ts: finds the accounts whose e-mail address or name looks wrong, as pure functions (tested in tests/identity-quality.test.ts).
  *
- * Most staff accounts were imported from GMS, where addresses were typed by hand: `...@kerchnshe.net`, `...@examplecorp.nets`, `...@examplecorpcom`, a stray `a@a.com`. An address is a
+ * Most staff accounts were imported from GMS, where addresses were typed by hand: `...@exampelcorp.net`, `...@examplecorp.nets`, `...@examplecorpcom`, a stray `a@a.com`. An address is a
  * person's sign-in name and the key other systems use for them, so it is NEVER changed automatically: this module only reports, with the correction it would suggest, and a person
  * decides. (scripts/report-identity-quality.ts prints the report; scripts/one-time/verify-imported-users.ts holds the earlier hand-made list of the same kind.)
  */
