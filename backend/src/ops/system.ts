@@ -18,6 +18,8 @@ import { outboxStats } from './notificationOutbox.js';
 
 interface SupervisorInfo {
   supervised: boolean;
+  /** What starts this process again when it stops: deploy/supervise.cjs, or the platform named in RESTARTED_BY (for example "Docker"). */
+  by: string | null;
   supervisorPid: number | null;
   restarts: number;
   watchdogKills: number;
@@ -35,14 +37,14 @@ function pidAlive(pid: number): boolean {
 
 /** Reads the state file deploy/supervise.cjs keeps next to the logs. Absent or stale means nothing is supervising this process. */
 export function readSupervisor(cwd = process.cwd()): SupervisorInfo {
-  const none: SupervisorInfo = { supervised: false, supervisorPid: null, restarts: 0, watchdogKills: 0, lastExit: null };
+  const none: SupervisorInfo = { supervised: false, by: null, supervisorPid: null, restarts: 0, watchdogKills: 0, lastExit: null };
   try {
     const state = JSON.parse(fs.readFileSync(path.join(cwd, 'logs', 'supervisor-sso-backend.json'), 'utf8')) as {
       supervisorPid?: number; childPid?: number | null; restarts?: number; watchdogKills?: number; lastExit?: SupervisorInfo['lastExit'];
     };
     // The supervisor's own child is this process; a state file whose child is another pid belongs to a previous run.
     if (!state.supervisorPid || !pidAlive(state.supervisorPid) || (state.childPid && state.childPid !== process.pid)) return none;
-    return { supervised: true, supervisorPid: state.supervisorPid, restarts: state.restarts ?? 0, watchdogKills: state.watchdogKills ?? 0, lastExit: state.lastExit ?? null };
+    return { supervised: true, by: 'deploy/supervise.cjs', supervisorPid: state.supervisorPid, restarts: state.restarts ?? 0, watchdogKills: state.watchdogKills ?? 0, lastExit: state.lastExit ?? null };
   } catch {
     return none;
   }
@@ -59,7 +61,8 @@ function packageVersion(): string {
 export async function collectSystem() {
   const readiness = await collectReadiness();
   const mem = process.memoryUsage();
-  const supervisor = readSupervisor();
+  const own = readSupervisor();
+  const supervisor = own.supervised || !IDP_CONFIG.restartedBy ? own : { ...own, supervised: true, by: IDP_CONFIG.restartedBy };
   return {
     readiness,
     peers: getPeerStatuses(),
@@ -67,7 +70,7 @@ export async function collectSystem() {
     jobs: listJobs(),
     // Password checks running, waiting and turned away since start (infrastructure/workGate.ts): a rising `refused` means sign-in is being flooded.
     passwordChecks: passwordGate.stats(),
-    notifications: await outboxStats().catch(() => ({ pending: 0, oldestPendingSeconds: null, abandonedLast7Days: 0 })),
+    notifications: await outboxStats().catch(() => ({ pending: 0, oldestPendingSeconds: null, abandonedLast7Days: 0, waitingOn: [] })),
     database: { poolMax: IDP_CONFIG.db.poolMax, poolTotal: pool.totalCount, poolIdle: pool.idleCount, poolWaiting: pool.waitingCount },
     process: {
       pid: process.pid,

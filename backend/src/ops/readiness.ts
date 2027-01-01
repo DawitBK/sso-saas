@@ -125,11 +125,13 @@ function dmsRolesCheck(): Check {
 }
 
 /** Sign-out notifications to DMS/GMS that have not got through (ops/notificationOutbox.ts). */
+const to = (systems: string[]) => (systems.length ? systems.join(', ') : 'another system');
+
 async function notificationsCheck(): Promise<Check> {
   try {
     const s = await withTimeout(outboxStats(), DB_TIMEOUT_MS, 'notifications');
-    if (s.abandonedLast7Days > 0) return { state: 'degraded', detail: `${s.abandonedLast7Days} sign-out notification(s) to DMS or GMS were given up on after 48 hours; end those sessions there by hand.` };
-    if (s.pending > 0 && (s.oldestPendingSeconds ?? 0) > 900) return { state: 'degraded', detail: `${s.pending} sign-out notification(s) to DMS or GMS are still waiting to get through (the oldest for ${Math.round((s.oldestPendingSeconds ?? 0) / 60)} minutes).` };
+    if (s.abandonedLast7Days > 0) return { state: 'degraded', detail: `${s.abandonedLast7Days} sign-out notification(s) to ${to(s.waitingOn)} were given up on after 48 hours; end those sessions there by hand.` };
+    if (s.pending > 0 && (s.oldestPendingSeconds ?? 0) > 900) return { state: 'degraded', detail: `${s.pending} sign-out notification(s) to ${to(s.waitingOn)} are still waiting to get through (the oldest for ${Math.round((s.oldestPendingSeconds ?? 0) / 60)} minutes).` };
     return { state: 'ok' };
   } catch {
     // Table missing (migration 020 not applied yet) or unreadable: the schema check already reports a pending migration.

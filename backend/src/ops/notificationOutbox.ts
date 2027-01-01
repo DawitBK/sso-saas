@@ -125,17 +125,27 @@ export interface OutboxStats {
   oldestPendingSeconds: number | null;
   /** Notifications given up on in the last 7 days. */
   abandonedLast7Days: number;
+  /** The systems behind both numbers, by the name an administrator knows: "DMS", "GMS", or an application's client id ("mos"). */
+  waitingOn: string[];
+}
+
+/** The system a kind of notification goes to. */
+export function notificationTarget(kind: string): string {
+  if (kind === 'dms-logout') return 'DMS';
+  if (kind === 'gms-revoke') return 'GMS';
+  return kind.startsWith('app-logout:') ? kind.slice('app-logout:'.length) : kind;
 }
 
 export async function outboxStats(): Promise<OutboxStats> {
-  const { rows } = await pool.query<{ pending: string; oldest: string | null; abandoned: string }>(
+  const { rows } = await pool.query<{ pending: string; oldest: string | null; abandoned: string; kinds: string[] | null }>(
     `SELECT COUNT(*) FILTER (WHERE status = 'pending') AS pending,
             EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status = 'pending')))::bigint AS oldest,
-            COUNT(*) FILTER (WHERE status = 'abandoned' AND finished_at > NOW() - INTERVAL '7 days') AS abandoned
+            COUNT(*) FILTER (WHERE status = 'abandoned' AND finished_at > NOW() - INTERVAL '7 days') AS abandoned,
+            ARRAY_AGG(DISTINCT kind::text) FILTER (WHERE status = 'pending' OR (status = 'abandoned' AND finished_at > NOW() - INTERVAL '7 days')) AS kinds
        FROM idp_pending_notifications`,
   );
   const r = rows[0];
-  return { pending: Number(r?.pending ?? 0), oldestPendingSeconds: r?.oldest === null || r?.oldest === undefined ? null : Number(r.oldest), abandonedLast7Days: Number(r?.abandoned ?? 0) };
+  return { pending: Number(r?.pending ?? 0), oldestPendingSeconds: r?.oldest === null || r?.oldest === undefined ? null : Number(r.oldest), abandonedLast7Days: Number(r?.abandoned ?? 0), waitingOn: (r?.kinds ?? []).map(notificationTarget).sort() };
 }
 
 /** Housekeeping for the purge job: finished rows are only kept briefly. */

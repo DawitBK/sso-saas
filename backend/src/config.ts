@@ -237,6 +237,11 @@ export const PRODUCT_CLIENT_ROLES: ReadonlyArray<{ client_id: string; name: stri
 export const IDP_CONFIG = {
   env: NODE_ENV,
   isProd,
+  /**
+   * Set by a deployment whose platform restarts this process by itself (a container with a restart policy), for example "Docker". Without it
+   * System health warns that nothing restarts the service, unless deploy/supervise.cjs runs it. Set it only where it is true.
+   */
+  restartedBy: process.env.RESTARTED_BY?.trim().slice(0, 40) || null,
 
   /** Browser-facing issuer URL. Carried as `iss` on every token and OIDC discovery. */
   issuer: issuerUrl,

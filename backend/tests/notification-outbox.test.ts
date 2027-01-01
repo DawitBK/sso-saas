@@ -116,6 +116,12 @@ describe('retrying', () => {
 });
 
 describe('visibility and housekeeping', () => {
+  it('names the systems that were not told', async () => {
+    await enqueueNotification('app-logout:mos', acct('n'));
+    await enqueueNotification('gms-revoke', acct('n'));
+    expect((await outboxStats()).waitingOn).toEqual(expect.arrayContaining(['GMS', 'mos']));
+  });
+
   it('counts what is waiting and how long the oldest has waited', async () => {
     await enqueueNotification('dms-logout', acct('j'));
     await pool.query(`UPDATE idp_pending_notifications SET created_at = NOW() - INTERVAL '20 minutes' WHERE account_id = $1`, [acct('j')]);

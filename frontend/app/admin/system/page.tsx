@@ -22,7 +22,7 @@ interface SystemData {
   notifications: { pending: number; oldestPendingSeconds: number | null; abandonedLast7Days: number };
   passwordChecks: { max: number; running: number; waiting: number; refused: number; completed: number };
   process: { pid: number; node: string; version: string; environment: string; startedAt: string; uptimeSeconds: number; rssMb: number; heapUsedMb: number };
-  supervisor: { supervised: boolean; supervisorPid: number | null; restarts: number; watchdogKills: number; lastExit: { code: number | null; signal: string | null; at: string; ranSeconds: number; reason: string } | null };
+  supervisor: { supervised: boolean; by?: string | null; supervisorPid: number | null; restarts: number; watchdogKills: number; lastExit: { code: number | null; signal: string | null; at: string; ranSeconds: number; reason: string } | null };
   supervisionExpected: boolean;
   config: Record<string, string | number | boolean>;
 }
@@ -37,7 +37,7 @@ const CHECKS: Record<string, { title: string; meaning: string }> = {
   gms: { title: 'GMS reachability', meaning: 'Whether the guest system answers. The GMS tile and its bridge need it.' },
   dmsRoleLookup: { title: 'DMS role lookup', meaning: 'Fetches a person’s DMS roles during sign-in. After repeated failures it pauses so sign-in stays fast.' },
   totpKey: { title: 'Authenticator secrets', meaning: 'Whether stored two-factor secrets can be decrypted with the current key. A mismatch locks enrolled people out.' },
-  notifications: { title: 'Sign-out notifications', meaning: 'When someone is signed out or disabled, DMS and GMS are told. If one was down, SSO keeps retrying for 48 hours; this shows when something is stuck.' },
+  notifications: { title: 'Sign-out notifications', meaning: 'When someone is signed out or disabled, the other systems are told. If one was down, SSO keeps retrying for 48 hours; this shows when something is stuck.' },
   auditChain: { title: 'Audit log integrity', meaning: 'Whether the administrative audit log still matches its own fingerprints. Checked every six hours; “Needs attention” means an entry was changed or removed and nobody has explained it yet. Open Audit Log and use Verify integrity.' },
   eventLoop: { title: 'Responsiveness', meaning: 'Whether this process is answering promptly. A long stall means it is overloaded or blocked.' },
 };
@@ -212,8 +212,8 @@ export default function SystemPage() {
               ['Process id', d.process.pid],
               ['Node.js', d.process.node],
               ['Memory', `${d.process.rssMb} MB in use (${d.process.heapUsedMb} MB heap)`],
-              ['Supervisor', d.supervisor.supervised ? `Yes (pid ${d.supervisor.supervisorPid})` : 'None'],
-              ['Restarts', d.supervisor.supervised ? `${d.supervisor.restarts} (${d.supervisor.watchdogKills} forced after not answering)` : '—'],
+              ['Supervisor', d.supervisor.supervised ? (d.supervisor.supervisorPid ? `Yes (pid ${d.supervisor.supervisorPid})` : `${d.supervisor.by ?? 'The platform'} starts it again`) : 'None'],
+              ['Restarts', d.supervisor.supervisorPid ? `${d.supervisor.restarts} (${d.supervisor.watchdogKills} forced after not answering)` : '—'],
               ['Last exit', d.supervisor.lastExit ? `code ${d.supervisor.lastExit.code ?? '—'} after ${formatDuration(d.supervisor.lastExit.ranSeconds)}, ${timeAgo(d.supervisor.lastExit.at)} (${d.supervisor.lastExit.reason})` : '—'],
             ]} />
           </div>
