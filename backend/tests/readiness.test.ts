@@ -33,7 +33,7 @@ function healthyWorld() {
   ]);
   mockSnapshot.mockReturnValue({ state: 'closed', consecutiveFailures: 0 });
   mockUndecryptable.mockReturnValue(0);
-  mockOutbox.mockResolvedValue({ pending: 0, oldestPendingSeconds: null, abandonedLast7Days: 0 });
+  mockOutbox.mockResolvedValue({ pending: 0, oldestPendingSeconds: null, abandonedLast7Days: 0, waitingOn: [] });
 }
 
 beforeEach(() => {
@@ -101,18 +101,20 @@ describe('collectReadiness', () => {
   });
 
   it('is degraded when a sign-out notification has been waiting a long time, or was given up on', async () => {
-    mockOutbox.mockResolvedValue({ pending: 2, oldestPendingSeconds: 1200, abandonedLast7Days: 0 });
+    mockOutbox.mockResolvedValue({ pending: 2, oldestPendingSeconds: 1200, abandonedLast7Days: 0, waitingOn: ['mos'] });
     let r = await collectReadiness();
     expect(r.status).toBe('degraded');
     expect(r.checks.notifications?.detail).toContain('still waiting');
+    // The system that is down is named: it used to say "DMS or GMS" whichever it was.
+    expect(r.checks.notifications?.detail).toContain('to mos are');
     resetReadinessCache();
-    mockOutbox.mockResolvedValue({ pending: 0, oldestPendingSeconds: null, abandonedLast7Days: 1 });
+    mockOutbox.mockResolvedValue({ pending: 0, oldestPendingSeconds: null, abandonedLast7Days: 1, waitingOn: ['DMS'] });
     r = await collectReadiness();
     expect(r.checks.notifications?.detail).toContain('given up');
   });
 
   it('a fresh pending notification is normal (the retry is on its way), not a warning', async () => {
-    mockOutbox.mockResolvedValue({ pending: 1, oldestPendingSeconds: 30, abandonedLast7Days: 0 });
+    mockOutbox.mockResolvedValue({ pending: 1, oldestPendingSeconds: 30, abandonedLast7Days: 0, waitingOn: [] });
     expect((await collectReadiness()).checks.notifications?.state).toBe('ok');
   });
 

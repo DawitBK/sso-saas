@@ -92,3 +92,17 @@ describe('readSupervisor', () => {
     expect(readSupervisor(dir).supervised).toBe(false);
   });
 });
+
+describe('a process that its platform starts again', () => {
+  const config = (jest.requireMock('../src/config.js') as { IDP_CONFIG: { restartedBy: string | null } }).IDP_CONFIG;
+  const ready = jest.requireMock('../src/ops/readiness.js') as { collectReadiness: jest.Mock };
+  afterEach(() => { config.restartedBy = null; });
+
+  it('is not reported as unsupervised when the deployment says who restarts it', async () => {
+    ready.collectReadiness.mockResolvedValue({ startedAt: 'x', uptimeSeconds: 1 });
+    const { collectSystem } = await import('../src/ops/system.js');
+    expect((await collectSystem()).supervisor).toMatchObject({ supervised: false, by: null });
+    config.restartedBy = 'Docker';
+    expect((await collectSystem()).supervisor).toMatchObject({ supervised: true, by: 'Docker', supervisorPid: null });
+  });
+});
